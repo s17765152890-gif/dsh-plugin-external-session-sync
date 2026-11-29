@@ -298,7 +298,52 @@ export function listAntigravitySessions() {
       }
     }
   }
-  return rows.sort((a, b) => Number(b.updatedAt || 0) - Number(a.updatedAt || 0));
+  return groupFamilies(rows);
+}
+
+/**
+ * Antigravity can create several databases for what the user experiences as one
+ * conversation: parallel branches of one request land in separate cascades that share
+ * the first user prompt, the workspace and a start time within a few minutes. Listing
+ * them separately made one chat look like a dozen, so rows are grouped into a family.
+ *
+ * Grouping key: workspace + first user prompt + a 10 minute time bucket. The family id
+ * is the member with the most steps (stable across scans), and reading a family merges
+ * every member's steps chronologically.
+ */
+const familyIndex = new Map();
+const FAMILY_WINDOW_MS = 10 * 60 * 1000;
+
+function familyKey(row) {
+  const prompt = (row.firstUserText || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+  const bucket = Math.floor(Number(row.updatedAt || 0) / FAMILY_WINDOW_MS);
+  return `${row.cwd || ''}|${prompt}|${bucket}`;
+}
+
+function groupFamilies(rows) {
+  familyIndex.clear();
+  const buckets = new Map();
+  for (const row of rows) {
+    const key = familyKey(row);
+    if (!buckets.has(key)) buckets.set(key, []);
+    buckets.get(key).push(row);
+  }
+  const families = [];
+  for (const members of buckets.values()) {
+    members.sort((a, b) => b.steps - a.steps || Number(b.updatedAt || 0) - Number(a.updatedAt || 0));
+    const head = members[0];
+    const files = members.map((row) => row.file);
+    familyIndex.set(head.id, files);
+    familyIndex.set(head.file, files);
+    families.push({
+      ...head,
+      variants: members.length,
+      dbFiles: files,
+      userMessages: members.reduce((sum, row) => sum + (row.userMessages || 0), 0),
+      updatedAt: Math.max(...members.map((row) => Number(row.updatedAt || 0))),
+    });
+  }
+  return families.sort((a, b) => Number(b.updatedAt || 0) - Number(a.updatedAt || 0));
 }
 
 export async function listAntigravitySessionsAsync() {
@@ -326,17 +371,104 @@ function cleanText(text) {
  * an assistant answer that Antigravity did not store.
  */
 export function readAntigravityConversation(idOrFile, options = {}) {
-  const dbPath = String(idOrFile).endsWith('.db')
-    ? idOrFile
-    : (() => {
-        for (const root of antigravityRoots()) {
-          const candidate = path.join(root.dir, `${idOrFile}.db`);
-          if (fs.existsSync(candidate)) return candidate;
-        }
-        return null;
-      })();
-  if (!dbPath || !fs.existsSync(dbPath)) return null;
+  const resolveOne = (value) => {
+    const text = String(value);
+    if (text.endsWith('.db')) return fs.existsSync(text) ? text : null;
+    for (const root of antigravityRoots()) {
+      const candidate = path.join(root.dir, `${text}.db`);
+      if (fs.existsSync(candidate)) return candidate;
+    }
+    return null;
+  };
+  // A family id resolves to every database of that conversation; otherwise read one.
+  const known = familyIndex.get(String(idOrFile)) || familyIndex.get(String(idOrFile) + '.db');
+  // Parallel branches of one request hold alternative attempts, not later segments, so the
+  // import reads the most complete branch and reports how many alternatives existed.
+  const dbPaths = known && known.length ? [known[0]] : [resolveOne(idOrFile)].filter(Boolean);
+  if (!dbPaths.length) return null;
 
+  const messages = [];
+  const seen = new Set();
+  let cwd = null;
+  let title = null;
+  let summary = null;
+  let merged = 0;
+  for (const dbPath of dbPaths) {
+    const db = openReadOnly(dbPath);
+    try {
+      merged += 1;
+      const blob = db.prepare('select data from trajectory_metadata_blob limit 1').get();
+      if (!cwd) cwd = antigravityCwd(blob && blob.data);
+      // Step order is per database; the event time on each step restores the real order.
+      const steps = db.prepare('select idx, step_type, step_payload from steps order by idx').all();
+      const partial = [];
+      for (const step of steps) {
+        const type = Number(step.step_type);
+        if (!step.step_payload) continue;
+        const payload = Buffer.from(step.step_payload);
+        const raw = stepText(payload, type);
+        if (!raw) continue;
+        const time = stepTimeMs(payload) || null;
+        if (type === 14) {
+          const text = cleanText(raw);
+          if (text) partial.push({ role: 'user', text, time, kind: 'prompt' });
+        } else if (type === 15) {
+          const text = cleanText(raw);
+          if (text) partial.push({ role: 'assistant', text: `${REASONING_PREFIX} ${text}`, time, kind: 'reasoning' });
+        } else if (type === 23) {
+          const text = cleanText(raw);
+          if (!text) continue;
+          if (!title) title = pickSummaryTitle(text);
+          summary = summary || text;
+        }
+      }
+      for (const message of partial) {
+        // Parallel branches repeat the same prompt; keep the first copy of each text.
+        const dedupeKey = `${message.role}|${message.text}`;
+        if (seen.has(dedupeKey)) continue;
+        seen.add(dedupeKey);
+        messages.push(message);
+      }
+    } finally {
+      try {
+        db.close();
+      } catch {
+        /* already closed */
+      }
+    }
+  }
+  messages.sort((a, b) => Number(a.time || 0) - Number(b.time || 0));
+  if (messages.length) {
+    const firstUser = messages.find((message) => message.role === 'user');
+    if (!title) title = firstUser ? firstUser.text.split('\n')[0].slice(0, 120) : '未命名会话';
+    const last = messages[messages.length - 1].time;
+    return {
+      id: String(idOrFile).replace(/\.db$/, '').split(/[\\/]/).pop(),
+      source: 'antigravity',
+      title,
+      cwd,
+      messages,
+      summary,
+      mergedDatabases: merged,
+      variants: known && known.length ? known.length : 1,
+      updatedAt: (() => {
+        try {
+          return Math.max(...dbPaths.map((item) => Math.trunc(fs.statSync(item).mtimeMs)));
+        } catch {
+          return null;
+        }
+      })(),
+      lastMessageTime: last,
+      // Antigravity does not persist assistant replies, only reasoning + summaries.
+      assistantRepliesPersisted: false,
+      limits: options.includeReasoning === false ? 'reasoning excluded on request' : null,
+    };
+  }
+  return null;
+}
+
+/* Legacy single-database reader kept for callers that pass an explicit .db path. */
+function readSingleAntigravityDatabase(dbPath) {
   const db = openReadOnly(dbPath);
   try {
     const blob = db.prepare('select data from trajectory_metadata_blob limit 1').get();

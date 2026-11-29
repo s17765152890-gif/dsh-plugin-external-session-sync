@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.9.2 — 2026-11-30
+
+### Fixed
+
+- **One Antigravity chat no longer appears as a dozen entries.** Antigravity creates a separate
+  cascade database for parallel branches of the same request, so one conversation surfaced as many
+  rows sharing a title. Discovery now groups databases that share the workspace, the first user
+  prompt and a ten-minute window into one entry (`variants` records how many branches existed), and
+  reading imports the most complete branch once instead of concatenating duplicated prompts.
+  On the development machine the list dropped from 96 rows to 81, with the review conversation's
+  twelve rows collapsing to its two real sessions.
+
 All notable changes to `dsh-plugin-external-session-sync`.
 
 ## 1.9.0 — 2026-11-29
