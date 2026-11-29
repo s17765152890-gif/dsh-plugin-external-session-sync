@@ -107,7 +107,7 @@ history is gone are never touched. Archiving is reversible with
 - A conversation whose original working directory no longer exists is imported into the plugin checkout's parent directory and flagged with a warning.
 - Imported sessions are snapshots: continuing inside DSH does not write back to Codex or Claude Code.
 - Codex reasoning items and tool payloads are intentionally dropped.
-- **Antigravity assistant replies are not importable**: the app persists only the reasoning/summary trace, so those imports show user prompts and `【思考】` reasoning instead of final answers. Antigravity tool calls are dropped as well.
+- Antigravity imports use `brain/<session>/.system_generated/logs/transcript.jsonl` (the same path as the official client), so prompts and final assistant replies are preserved. Tool calls and system step logs are dropped.
 
 ## Tests
 

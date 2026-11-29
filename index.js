@@ -22,7 +22,7 @@ export const inject = [
 ];
 
 export const API = '/external-session-sync';
-const VERSION = '1.9.2';
+const VERSION = '1.10.3';
 const PACKAGE_ID = 'dsh-plugin-external-session-sync';
 const MAX_BODY_BYTES = 64 * 1024;
 const DIAGNOSTIC_EVENTS = 60;
@@ -408,6 +408,9 @@ export function apply(ctx) {
     send(res, { ok: true });
   });
 
+  // DSH requires lossless JSON from a tool: drop non-finite numbers and exotic values.
+  const jsonSafe = (value) => JSON.parse(JSON.stringify(value, (key, item) => (typeof item === 'number' && !Number.isFinite(item) ? null : item)));
+
   const tools = [
     {
       name: 'codex_sync_status',
@@ -430,7 +433,7 @@ export function apply(ctx) {
           limit: { type: 'number' },
         },
       },
-      run: (args) => engine.sync(args),
+      run: async (args) => jsonSafe(await engine.sync(args)),
     },
     {
       name: 'codex_read_conversation',
@@ -440,7 +443,7 @@ export function apply(ctx) {
         properties: { source: { type: 'string', enum: ['codex', 'claude', 'antigravity'] }, id: { type: 'string' }, maxMessages: { type: 'number' } },
         required: ['source', 'id'],
       },
-      run: (args) => engine.conversation(args.source, args.id, args.maxMessages),
+      run: async (args) => jsonSafe(await engine.conversation(args.source, args.id, args.maxMessages)),
     },
   ];
   for (const tool of tools) {

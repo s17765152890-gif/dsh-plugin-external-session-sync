@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-external-session-sync",
-  "version": "1.9.2",
+  "version": "1.10.3",
   "description": "Sync Codex and Claude Code conversation history into native DSH sessions, verify project membership, and archive old sessions in bulk.",
   "keywords": [
     "dsh",
@@ -26,6 +26,7 @@
     "engine.js",
     "discovery.js",
     "readers.js",
+    "readers-antigravity.js",
     "native.js",
     "reverse.js",
     "client.js",

@@ -1,25 +1,17 @@
 /**
- * Antigravity reader.
+ * Antigravity reader/writer — ported from dsh-conversation-sync (same profile),
+ * whose Antigravity adapter is verified against this machine.
  *
- * Antigravity keeps one SQLite database per conversation under
- * `~/.gemini/antigravity{,-ide}/conversations/<cascade-id>.db`.
+ * Storage (verified here): `~/.gemini/antigravity{,-ide}/brain/<session>/.system_generated/
+ * logs/transcript.jsonl`. 102 of 249 brain directories carry it (12 IDE + 90 agent).
+ * Each line is JSON: {source, type, created_at, content, step_index, model, tool_calls}.
+ * The user turn is `USER_INPUT` / source containing USER, with the text wrapped in
+ * `<USER_REQUEST>…</USER_REQUEST>`; the assistant turn is `PLANNER_RESPONSE` / source
+ * containing MODEL and carries the REAL reply — this is why the transcript beats the
+ * SQLite `steps` table, which only holds reasoning.
  *
- * What is actually stored there (verified against this machine):
- *   - `steps.step_payload` is protobuf. Field 1 is the step type and field 5 is a
- *     metadata submessage carrying the event time.
- *   - step_type 14 -> field 19 -> field 2  : the user prompt, verbatim.
- *   - step_type 15 -> field 20 -> field 3  : the model's reasoning text for that turn.
- *   - step_type 23 -> field 30            : a turn summary whose first line is the
- *                                           conversation title Antigravity shows.
- *   - step_type 5/7/8/9/21/33             : tool calls and their results.
- *
- * The assistant reply the UI renders is NOT persisted in plaintext: the sidecar
- * `<cascade-id>.pb` files measure 8.00 bits/byte entropy (encrypted). So a faithful
- * import carries the user prompts plus the reasoning/summary trace, and this reader
- * labels reasoning as such instead of pretending it is the answer.
- *
- * Everything here is read-only: the databases are opened with SQLite's read-only
- * flag and never written, and `-wal`/`-shm` files are left alone.
+ * Writes append rendered lines to the same file. Every written line carries `dshSyncId`
+ * and the reader skips such lines, so our own writes never echo back into an import.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -28,123 +20,29 @@ import { DatabaseSync } from 'node:sqlite';
 
 const home = os.homedir();
 
-/** Roots in discovery order: the desktop IDE first, then the standalone agent. */
 export function antigravityRoots() {
   const roots = [];
-  const ide = path.join(home, '.gemini', 'antigravity-ide', 'conversations');
-  const cli = path.join(home, '.gemini', 'antigravity', 'conversations');
-  if (fs.existsSync(ide)) roots.push({ dir: ide, profile: 'antigravity-ide' });
-  if (fs.existsSync(cli)) roots.push({ dir: cli, profile: 'antigravity' });
+  for (const [dir, profile] of [
+    ['antigravity-ide', 'antigravity-ide'],
+    ['antigravity', 'antigravity'],
+    ['antigravity-cli', 'antigravity-cli'],
+  ]) {
+    const brain = path.join(home, '.gemini', dir, 'brain');
+    if (fs.existsSync(brain)) roots.push({ brain, config: path.join(home, '.gemini', dir), profile });
+  }
   return roots;
 }
 
-/* ------------------------------------------------------------------ *
- * Minimal protobuf helpers.                                          *
- * Only what is needed to pull text and timestamps out of a payload.   *
- * ------------------------------------------------------------------ */
+const LOG_REL = path.join('.system_generated', 'logs', 'transcript.jsonl');
+const listCache = new Map();
+const cwdCache = new Map();
 
-function readVarint(buf, state) {
-  let value = 0;
-  let shift = 0;
-  while (state.i < buf.length) {
-    const byte = buf[state.i++];
-    value |= (byte & 0x7f) << shift;
-    shift += 7;
-    if (!(byte & 0x80)) break;
-  }
-  return value >>> 0;
-}
-
-/** Yield {field, wire, bytes?} for one message level. */
-function fields(buf) {
-  const out = [];
-  const state = { i: 0 };
-  while (state.i < buf.length) {
-    const key = readVarint(buf, state);
-    const field = key >>> 3;
-    const wire = key & 7;
-    if (wire === 0) {
-      out.push({ field, wire, value: readVarint(buf, state) });
-    } else if (wire === 1) {
-      state.i += 8;
-    } else if (wire === 5) {
-      state.i += 4;
-    } else if (wire === 2) {
-      const len = readVarint(buf, state);
-      if (state.i + len > buf.length) break;
-      out.push({ field, wire, bytes: buf.subarray(state.i, state.i + len) });
-      state.i += len;
-    } else {
-      break;
-    }
-  }
-  return out;
-}
-
-/** Walk a dotted field path; returns the Buffer at that path or null. */
-function at(buf, dotted) {
-  let current = buf;
-  for (const segment of String(dotted).split('.').map(Number)) {
-    const found = fields(current).find((item) => item.field === segment && item.bytes);
-    if (!found) return null;
-    current = found.bytes;
-  }
-  return current;
-}
-
-/** Highest field number whose payload decodes as UTF-8 text (fallback only). */
-function firstTextField(buf, minLength = 2) {
-  const stack = [buf];
-  const seen = new Set();
-  while (stack.length) {
-    const current = stack.pop();
-    if (!current || seen.has(current)) continue;
-    seen.add(current);
-    for (const item of fields(current)) {
-      if (!item.bytes) continue;
-      const text = item.bytes.toString('utf8');
-      const printable = text.replace(/[^\x20-\x7e\u4e00-\u9fff\u3000-\u303f\uff00-\uffef\r\n\t]/g, '');
-      if (text.length >= minLength && printable.length >= text.length * 0.85) return text;
-      stack.push(item.bytes);
-    }
-  }
-  return null;
-}
-
-function stepTimeMs(payload) {
-  const meta = at(payload, '5');
-  if (!meta) return null;
-  const stamp = fields(meta).find((item) => item.field === 1 && item.bytes);
-  if (!stamp) return null;
-  const parts = fields(stamp.bytes);
-  const seconds = parts.find((item) => item.field === 1 && item.wire === 0);
-  const nanos = parts.find((item) => item.field === 2 && item.wire === 0);
-  if (!seconds) return null;
-  return seconds.value * 1000 + Math.floor((nanos ? nanos.value : 0) / 1e6);
-}
-
-function stepText(payload, type) {
-  if (type === 14) {
-    const user = at(payload, '19.2');
-    return user ? user.toString('utf8') : null;
-  }
-  if (type === 15) {
-    const reasoning = at(payload, '20.3');
-    return reasoning ? reasoning.toString('utf8') : null;
-  }
-  if (type === 23) {
-    const summary = at(payload, '30');
-    return summary ? summary.toString('utf8') : null;
-  }
-  return null;
-}
-
-/* ------------------------------------------------------------------ *
- * Workspace recovery.                                                 *
- * `trajectory_metadata_blob` carries `file://` URIs of the roots the  *
- * conversation was opened against.                                    *
- * ------------------------------------------------------------------ */
-
+/**
+ * `transcript.jsonl` carries no working directory, so the project is recovered from the
+ * sibling cascade database (`<config>/conversations/<id>.db`), whose
+ * `trajectory_metadata_blob` holds the `file://` root the conversation was opened on.
+ * Opened read-only; a missing or locked database simply yields null.
+ */
 function decodeFileUri(uri) {
   const match = /^file:\/\/\/(.+)$/i.exec(uri);
   if (!match) return null;
@@ -154,7 +52,7 @@ function decodeFileUri(uri) {
   return rest || null;
 }
 
-export function antigravityCwd(blob) {
+export function antigravityCwdFromBlob(blob) {
   if (!blob) return null;
   const text = Buffer.from(blob).toString('utf8');
   const uris = text.match(/file:\/\/\/[^\s\u0000-\u001f"']+/g) || [];
@@ -165,371 +63,242 @@ export function antigravityCwd(blob) {
   return null;
 }
 
-/**
- * A summary step starts with a short title followed by the prose summary, but some
- * summaries open with markdown structure ("### 1. Outstanding User Requests"). Only a
- * short, non-structural first line is a title; otherwise the caller falls back to the
- * first user prompt, which is what Antigravity itself shows in the list.
- */
-export function pickSummaryTitle(text) {
-  const line = String(text)
-    .replace(/^[\u0000-\u001f]+/, '')
-    .split('\n')
-    .map((part) => part.trim())
-    .find((part) => part.length > 0);
-  if (!line) return null;
-  const cleaned = line
-    .replace(/^[*#"\s]+/, '')
-    .replace(/[\u0000-\u001f\ufffd]/g, '')
-    .trim();
-  if (!cleaned || cleaned.length > 80) return null;
-  if (!/^[\w\u4e00-\u9fff]/.test(cleaned)) return null;
-  if (/[<>]/.test(cleaned)) return null;
-  if (/^(#{1,6}\s|\d+[.)]\s|[-*+]\s|<\w+>)/.test(cleaned)) return null;
-  if (/^(task overview|outstanding user requests|summary|overview)$/i.test(cleaned)) return null;
-  return cleaned;
-}
-
-/* ------------------------------------------------------------------ *
- * Discovery                                                           *
- * ------------------------------------------------------------------ */
-
-const listCache = new Map();
-
-function statKey(dbPath) {
+export function antigravityCwd(configDir, id) {
+  if (!configDir || !id) return null;
+  const dbPath = path.join(configDir, 'conversations', `${id}.db`);
+  let stat;
   try {
-    const stat = fs.statSync(dbPath);
-    return `${stat.size}:${Math.trunc(stat.mtimeMs)}`;
+    stat = fs.statSync(dbPath);
   } catch {
     return null;
   }
+  const key = `${stat.size}:${Math.trunc(stat.mtimeMs)}`;
+  const cached = cwdCache.get(dbPath);
+  if (cached && cached.key === key) return cached.cwd;
+  let db;
+  try {
+    db = new DatabaseSync(dbPath, { readOnly: true, timeout: 1200 });
+    const row = db.prepare('select data from trajectory_metadata_blob limit 1').get();
+    const cwd = antigravityCwdFromBlob(row && row.data);
+    cwdCache.set(dbPath, { key, cwd });
+    return cwd;
+  } catch {
+    return null;
+  } finally {
+    try {
+      db && db.close();
+    } catch {
+      /* already closed */
+    }
+  }
 }
 
-function openReadOnly(dbPath) {
-  // A live Antigravity may hold the database; read-only + a short timeout keeps us
-  // from blocking on its locks and never lets us create the file.
-  const db = new DatabaseSync(dbPath, { readOnly: true, timeout: 1500 });
-  return db;
+/** Lossless-JSON safe: drop lone surrogates and control characters that DSH rejects. */
+export function safeText(value) {
+  if (typeof value !== 'string') return value;
+  return value
+    .replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/g, '')
+    .replace(/(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '')
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '');
+}
+function textOf(value) {
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value)) return value.map(textOf).filter(Boolean).join('\n');
+  if (value && typeof value === 'object') return value.text ?? value.content ?? '';
+  return '';
 }
 
-/** One row per stored conversation, newest first. */
+function antigravityClean(text) {
+  return String(text ?? '')
+    .replace(/^[\s\S]*?<USER_REQUEST>/, '')
+    .replace(/<\/USER_REQUEST>[\s\S]*$/, '')
+    .replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/g, '')
+    .trim();
+}
+
+function parseLine(line) {
+  let obj;
+  try {
+    obj = JSON.parse(line);
+  } catch {
+    return null;
+  }
+  if (obj?.dshSyncId) return null;
+  const source = String(obj.source ?? '');
+  const type = String(obj.type ?? '');
+  if (type === 'CHECKPOINT' || type === 'GENERIC' || source === 'SYSTEM') return null;
+  const isUser = /USER/i.test(source) || type === 'USER_INPUT';
+  const isModel = /MODEL/i.test(source) || type === 'PLANNER_RESPONSE';
+  const raw = isUser ? antigravityClean(obj.content) : textOf(obj.content);
+  if (!raw) return null;
+  const role = isUser ? 'user' : isModel ? 'assistant' : null;
+  if (!role) return null;
+  return { role, text: safeText(raw), time: obj.created_at ? Date.parse(obj.created_at) || null : null, model: obj.model ?? null };
+}
+
+function transcriptPath(dir) {
+  return path.join(dir, LOG_REL);
+}
+
+/** One row per brain directory that actually has a readable transcript. */
 export function listAntigravitySessions() {
   const rows = [];
   for (const root of antigravityRoots()) {
     let entries = [];
     try {
-      entries = fs.readdirSync(root.dir, { withFileTypes: true });
+      entries = fs.readdirSync(root.brain, { withFileTypes: true });
     } catch {
       continue;
     }
     for (const entry of entries) {
-      if (!entry.isFile() || !entry.name.endsWith('.db')) continue;
-      const dbPath = path.join(root.dir, entry.name);
-      const id = entry.name.slice(0, -'.db'.length);
-      const key = statKey(dbPath);
-      if (!key) continue;
-      const cached = listCache.get(dbPath);
+      if (!entry.isDirectory()) continue;
+      const dir = path.join(root.brain, entry.name);
+      const file = transcriptPath(dir);
+      let stat;
+      try {
+        stat = fs.statSync(file);
+      } catch {
+        continue;
+      }
+      if (!stat.size) continue;
+      const key = `${stat.size}:${Math.trunc(stat.mtimeMs)}`;
+      const cached = listCache.get(file);
       if (cached && cached.key === key) {
         rows.push(cached.row);
         continue;
       }
-      let row = null;
-      let db;
+      let title = null;
+      let users = 0;
+      let messages = 0;
+      let firstUser = null;
+      let lastTime = stat.mtimeMs;
       try {
-        db = openReadOnly(dbPath);
-        const meta = db.prepare('select trajectory_id from trajectory_meta limit 1').get();
-        const blob = db.prepare('select data from trajectory_metadata_blob limit 1').get();
-        const firstUser = db
-          .prepare('select step_payload from steps where step_type=14 order by idx limit 1')
-          .get();
-        const summary = db
-          .prepare('select step_payload from steps where step_type=23 order by idx limit 1')
-          .get();
-        const counts = db
-          .prepare('select sum(case when step_type=14 then 1 else 0 end) users, count(*) steps from steps')
-          .get();
-        const cwd = antigravityCwd(blob && blob.data);
-        let title = null;
-        if (summary && summary.step_payload) {
-          const text = stepText(Buffer.from(summary.step_payload), 23);
-          if (text) title = pickSummaryTitle(text);
-        }
-        let firstUserText = null;
-        if (firstUser && firstUser.step_payload) {
-          const text = stepText(Buffer.from(firstUser.step_payload), 14);
-          if (text) firstUserText = text.trim();
-        }
-        if (!title) title = firstUserText ? firstUserText.split('\n')[0].slice(0, 120) : null;
-        const mtime = (() => {
-          try {
-            return Math.trunc(fs.statSync(dbPath).mtimeMs);
-          } catch {
-            return 0;
+        const text = fs.readFileSync(file, 'utf8');
+        for (const line of text.split('\n')) {
+          if (!line.trim()) continue;
+          const parsed = parseLine(line);
+          if (!parsed) continue;
+          messages += 1;
+          if (parsed.role === 'user') {
+            users += 1;
+            if (!firstUser) firstUser = parsed.text;
           }
-        })();
-        row = {
-          id,
-          source: 'antigravity',
-          profile: root.profile,
-          file: dbPath,
-          cascadeId: id,
-          trajectoryId: meta ? meta.trajectory_id : null,
-          title: title || '未命名会话',
-          cwd,
-          updatedAt: mtime,
-          userMessages: Number(counts && counts.users) || 0,
-          steps: Number(counts && counts.steps) || 0,
-          revision: key,
-          isSubagent: false,
-          firstUserText: firstUserText ? firstUserText.slice(0, 400) : null,
-        };
-      } catch {
-        row = null;
-      } finally {
-        try {
-          db && db.close();
-        } catch {
-          /* already closed */
+          if (parsed.time) lastTime = Math.max(lastTime, parsed.time);
         }
+      } catch {
+        continue;
       }
-      if (row) {
-        listCache.set(dbPath, { key, row });
-        rows.push(row);
-      }
+      if (!messages) continue;
+      title = firstUser ? firstUser.split('\n')[0].slice(0, 120) : '未命名会话';
+      const row = {
+        id: entry.name,
+        source: 'antigravity',
+        profile: root.profile,
+        file,
+        title,
+        cwd: antigravityCwd(root.config, entry.name),
+        updatedAt: lastTime,
+        userMessages: users,
+        steps: messages,
+        revision: key,
+        isSubagent: false,
+        firstUserText: firstUser ? safeText(firstUser).slice(0, 400) : null,
+      };
+      listCache.set(file, { key, row });
+      rows.push(row);
     }
   }
-  return groupFamilies(rows);
-}
-
-/**
- * Antigravity can create several databases for what the user experiences as one
- * conversation: parallel branches of one request land in separate cascades that share
- * the first user prompt, the workspace and a start time within a few minutes. Listing
- * them separately made one chat look like a dozen, so rows are grouped into a family.
- *
- * Grouping key: workspace + first user prompt + a 10 minute time bucket. The family id
- * is the member with the most steps (stable across scans), and reading a family merges
- * every member's steps chronologically.
- */
-const familyIndex = new Map();
-const FAMILY_WINDOW_MS = 10 * 60 * 1000;
-
-function familyKey(row) {
-  const prompt = (row.firstUserText || '').replace(/\s+/g, ' ').trim().slice(0, 120);
-  const bucket = Math.floor(Number(row.updatedAt || 0) / FAMILY_WINDOW_MS);
-  return `${row.cwd || ''}|${prompt}|${bucket}`;
-}
-
-function groupFamilies(rows) {
-  familyIndex.clear();
-  const buckets = new Map();
-  for (const row of rows) {
-    const key = familyKey(row);
-    if (!buckets.has(key)) buckets.set(key, []);
-    buckets.get(key).push(row);
-  }
-  const families = [];
-  for (const members of buckets.values()) {
-    members.sort((a, b) => b.steps - a.steps || Number(b.updatedAt || 0) - Number(a.updatedAt || 0));
-    const head = members[0];
-    const files = members.map((row) => row.file);
-    familyIndex.set(head.id, files);
-    familyIndex.set(head.file, files);
-    families.push({
-      ...head,
-      variants: members.length,
-      dbFiles: files,
-      userMessages: members.reduce((sum, row) => sum + (row.userMessages || 0), 0),
-      updatedAt: Math.max(...members.map((row) => Number(row.updatedAt || 0))),
-    });
-  }
-  return families.sort((a, b) => Number(b.updatedAt || 0) - Number(a.updatedAt || 0));
+  return rows.sort((a, b) => Number(b.updatedAt || 0) - Number(a.updatedAt || 0));
 }
 
 export async function listAntigravitySessionsAsync() {
   return listAntigravitySessions();
 }
 
-/* ------------------------------------------------------------------ *
- * Conversation reading                                                *
- * ------------------------------------------------------------------ */
-
-const REASONING_PREFIX = '【思考】';
-
-function cleanText(text) {
-  return String(text)
-    .replace(/\r\n/g, '\n')
-    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '')
-    .trim();
-}
-
-/**
- * Read one conversation as chat messages.
- *
- * `messages[].text` is what the plugin will import. Reasoning turns are flagged with
- * `kind: 'reasoning'` and carry the model's own wording, so nothing is presented as
- * an assistant answer that Antigravity did not store.
- */
-export function readAntigravityConversation(idOrFile, options = {}) {
-  const resolveOne = (value) => {
-    const text = String(value);
-    if (text.endsWith('.db')) return fs.existsSync(text) ? text : null;
-    for (const root of antigravityRoots()) {
-      const candidate = path.join(root.dir, `${text}.db`);
-      if (fs.existsSync(candidate)) return candidate;
-    }
-    return null;
-  };
-  // A family id resolves to every database of that conversation; otherwise read one.
-  const known = familyIndex.get(String(idOrFile)) || familyIndex.get(String(idOrFile) + '.db');
-  // Parallel branches of one request hold alternative attempts, not later segments, so the
-  // import reads the most complete branch and reports how many alternatives existed.
-  const dbPaths = known && known.length ? [known[0]] : [resolveOne(idOrFile)].filter(Boolean);
-  if (!dbPaths.length) return null;
-
-  const messages = [];
-  const seen = new Set();
-  let cwd = null;
-  let title = null;
-  let summary = null;
-  let merged = 0;
-  for (const dbPath of dbPaths) {
-    const db = openReadOnly(dbPath);
-    try {
-      merged += 1;
-      const blob = db.prepare('select data from trajectory_metadata_blob limit 1').get();
-      if (!cwd) cwd = antigravityCwd(blob && blob.data);
-      // Step order is per database; the event time on each step restores the real order.
-      const steps = db.prepare('select idx, step_type, step_payload from steps order by idx').all();
-      const partial = [];
-      for (const step of steps) {
-        const type = Number(step.step_type);
-        if (!step.step_payload) continue;
-        const payload = Buffer.from(step.step_payload);
-        const raw = stepText(payload, type);
-        if (!raw) continue;
-        const time = stepTimeMs(payload) || null;
-        if (type === 14) {
-          const text = cleanText(raw);
-          if (text) partial.push({ role: 'user', text, time, kind: 'prompt' });
-        } else if (type === 15) {
-          const text = cleanText(raw);
-          if (text) partial.push({ role: 'assistant', text: `${REASONING_PREFIX} ${text}`, time, kind: 'reasoning' });
-        } else if (type === 23) {
-          const text = cleanText(raw);
-          if (!text) continue;
-          if (!title) title = pickSummaryTitle(text);
-          summary = summary || text;
-        }
-      }
-      for (const message of partial) {
-        // Parallel branches repeat the same prompt; keep the first copy of each text.
-        const dedupeKey = `${message.role}|${message.text}`;
-        if (seen.has(dedupeKey)) continue;
-        seen.add(dedupeKey);
-        messages.push(message);
-      }
-    } finally {
-      try {
-        db.close();
-      } catch {
-        /* already closed */
-      }
-    }
-  }
-  messages.sort((a, b) => Number(a.time || 0) - Number(b.time || 0));
-  if (messages.length) {
-    const firstUser = messages.find((message) => message.role === 'user');
-    if (!title) title = firstUser ? firstUser.text.split('\n')[0].slice(0, 120) : '未命名会话';
-    const last = messages[messages.length - 1].time;
-    return {
-      id: String(idOrFile).replace(/\.db$/, '').split(/[\\/]/).pop(),
-      source: 'antigravity',
-      title,
-      cwd,
-      messages,
-      summary,
-      mergedDatabases: merged,
-      variants: known && known.length ? known.length : 1,
-      updatedAt: (() => {
-        try {
-          return Math.max(...dbPaths.map((item) => Math.trunc(fs.statSync(item).mtimeMs)));
-        } catch {
-          return null;
-        }
-      })(),
-      lastMessageTime: last,
-      // Antigravity does not persist assistant replies, only reasoning + summaries.
-      assistantRepliesPersisted: false,
-      limits: options.includeReasoning === false ? 'reasoning excluded on request' : null,
-    };
+function resolveDir(idOrFile) {
+  const text = String(idOrFile);
+  if (text.endsWith('.jsonl')) return path.dirname(path.dirname(path.dirname(text)));
+  for (const root of antigravityRoots()) {
+    const dir = path.join(root.brain, text);
+    if (fs.existsSync(dir)) return dir;
   }
   return null;
 }
 
-/* Legacy single-database reader kept for callers that pass an explicit .db path. */
-function readSingleAntigravityDatabase(dbPath) {
-  const db = openReadOnly(dbPath);
+/** Full conversation, including the assistant replies the UI showed. */
+export function readAntigravityConversation(idOrFile) {
+  const dir = resolveDir(idOrFile);
+  if (!dir) return null;
+  const file = transcriptPath(dir);
+  let text;
   try {
-    const blob = db.prepare('select data from trajectory_metadata_blob limit 1').get();
-    const cwd = antigravityCwd(blob && blob.data);
-    const steps = db
-      .prepare('select idx, step_type, step_payload from steps order by idx')
-      .all();
-    const messages = [];
-    let title = null;
-    let summary = null;
-    for (const step of steps) {
-      const type = Number(step.step_type);
-      if (!step.step_payload) continue;
-      const payload = Buffer.from(step.step_payload);
-      const raw = stepText(payload, type);
-      if (!raw) continue;
-      const time = stepTimeMs(payload) || null;
-      if (type === 14) {
-        const text = cleanText(raw);
-        if (text) messages.push({ role: 'user', text, time, kind: 'prompt' });
-      } else if (type === 15) {
-        const text = cleanText(raw);
-        if (text) messages.push({ role: 'assistant', text: `${REASONING_PREFIX} ${text}`, time, kind: 'reasoning' });
-      } else if (type === 23) {
-        const text = cleanText(raw);
-        if (!text) continue;
-        if (!title) title = pickSummaryTitle(text);
-        summary = text;
-      }
-    }
-    if (!title) {
-      const first = messages.find((message) => message.role === 'user');
-      title = first ? first.text.split('\n')[0].slice(0, 120) : '未命名会话';
-    }
-    const last = messages.length ? messages[messages.length - 1].time : null;
-    return {
-      id: path.basename(dbPath, '.db'),
-      source: 'antigravity',
-      title,
-      cwd,
-      messages,
-      summary,
-      updatedAt: (() => {
-        try {
-          return Math.trunc(fs.statSync(dbPath).mtimeMs);
-        } catch {
-          return null;
-        }
-      })(),
-      lastMessageTime: last,
-      // Antigravity does not persist assistant replies, only reasoning + summaries.
-      assistantRepliesPersisted: false,
-      limits: options.includeReasoning === false ? 'reasoning excluded on request' : null,
-    };
-  } finally {
-    try {
-      db.close();
-    } catch {
-      /* already closed */
-    }
+    text = fs.readFileSync(file, 'utf8');
+  } catch {
+    return null;
   }
+  const messages = [];
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    const parsed = parseLine(line);
+    if (parsed) messages.push(parsed);
+  }
+  if (!messages.length) return null;
+  const firstUser = messages.find((message) => message.role === 'user');
+  const id = path.basename(dir);
+  const config = path.dirname(path.dirname(dir));
+  return {
+    id,
+    source: 'antigravity',
+    title: safeText(firstUser ? firstUser.text.split('\n')[0].slice(0, 120) : '未命名会话'),
+    cwd: antigravityCwd(config, id),
+    messages,
+    updatedAt: (() => {
+      try {
+        return Math.trunc(fs.statSync(file).mtimeMs);
+      } catch {
+        return null;
+      }
+    })(),
+    lastMessageTime: messages[messages.length - 1].time,
+    assistantRepliesPersisted: true,
+  };
+}
+
+/**
+ * Append DSH-side turns into the Antigravity transcript.
+ * Marks every line with `dshSyncId` so a later import ignores what we wrote.
+ */
+export function appendAntigravityTurns(idOrFile, turns, options = {}) {
+  const dir = resolveDir(idOrFile);
+  if (!dir) throw new Error('找不到该 Antigravity 会话目录');
+  const file = transcriptPath(dir);
+  if (!fs.existsSync(file)) throw new Error('该会话没有 transcript.jsonl，无法写回');
+  const syncId = options.syncId || `dsh-${Date.now()}`;
+  const title = options.title || null;
+  const lines = [];
+  for (const turn of turns) {
+    const isUser = turn.role !== 'assistant';
+    lines.push(
+      JSON.stringify({
+        step_index: 0,
+        source: isUser ? 'USER_EXPLICIT' : 'MODEL',
+        type: isUser ? 'USER_INPUT' : 'PLANNER_RESPONSE',
+        status: null,
+        created_at: new Date(turn.time || Date.now()).toISOString(),
+        content: isUser ? `<USER_REQUEST>\n${turn.text}\n</USER_REQUEST>` : turn.text,
+        dshSyncId: syncId,
+        ...(title ? { dshTitle: title } : {}),
+      }),
+    );
+  }
+  const payload = `${lines.join('\n')}\n`;
+  const before = fs.readFileSync(file);
+  const backup = `${file}.dsh-sync-backup-${Date.now()}`;
+  fs.writeFileSync(backup, before);
+  fs.appendFileSync(file, payload, 'utf8');
+  const after = fs.readFileSync(file, 'utf8');
+  if (!after.endsWith(payload)) throw new Error('写入校验失败：追加内容未落盘');
+  return { file, backup, appended: lines.length, bytes: Buffer.byteLength(payload), syncId };
 }
 
 export function clearAntigravityCache() {

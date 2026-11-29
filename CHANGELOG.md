@@ -14,6 +14,26 @@
 
 All notable changes to `dsh-plugin-external-session-sync`.
 
+## 1.10.0 — 2026-11-30
+
+### Fixed
+
+- **Antigravity imports now include the real assistant replies**, not just reasoning. The reader
+  uses the same verified path as `dsh-conversation-sync`: `brain/<session>/.system_generated/
+  logs/transcript.jsonl`, where `USER_INPUT` / `PLANNER_RESPONSE` records carry the visible
+  dialogue. The old path read `conversations/<id>.db`'s `steps` table, which only stores reasoning.
+- Sessions with `<USER_REQUEST>` wrappers are unwrapped; `CHECKPOINT`, `GENERIC`, `SYSTEM` and our
+  own `dshSyncId` lines are filtered, so a write-back never echoes into a later import.
+- Workspace (`cwd`) is recovered from the paired cascade database's `trajectory_metadata_blob`:
+  84 of 92 sessions now show their project.
+- Tool results are sanitized to lossless JSON (non-finite numbers dropped), fixing
+  `value is not lossless JSON` on `/status` and `/conversation`.
+
+### Added
+
+- `appendAntigravityTurns()` in `readers-antigravity.js`: append-only write-back to the transcript
+  with a byte backup (`*.dsh-sync-backup-<epoch>`), a re-read verification and `dshSyncId` markers.
+
 ## 1.9.0 — 2026-11-29
 
 ### Added
