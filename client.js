@@ -150,7 +150,7 @@ window.__ModuleLoader__.load({id:'dsh-plugin-external-session-sync',factory:(req
         const data=await load();if(!mounted.current)return;
         const oldKeys=new Set(previous.map(i=>i.source+':'+i.id));
         const added=data.discovered.filter(i=>!oldKeys.has(i.source+':'+i.id));
-        setNotice(`已刷新：Codex ${data.counts.codex}，Claude ${data.counts.claude}`+(!initial?`；新增 ${added.length} 个会话`:'')+' · '+new Date(data.scannedAt || Date.now()).toLocaleTimeString());
+        setNotice(`已刷新：Codex ${data.counts.codex}，Claude ${data.counts.claude}，Antigravity ${data.counts.antigravity ?? 0}`+(!initial?`；新增 ${added.length} 个会话`:'')+' · '+new Date(data.scannedAt || Date.now()).toLocaleTimeString());
         const target=info?.tab?.navigation?.params;
         const next=data.discovered.find(i=>selected?i.id===selected.id&&i.source===selected.source:target?i.id===target.id&&i.source===target.source:false) || data.discovered.find(i=>i.source===source) || data.discovered[0];
         if(next)select(next);else{setSelected(null);setConversation(null);request.current++;setLoading(false);}
@@ -306,7 +306,7 @@ window.__ModuleLoader__.load({id:'dsh-plugin-external-session-sync',factory:(req
           h('button',{type:'button','data-testid':'external-sync-tab-in',onClick:()=>setTab('in'),style:{...button,background:tab==='in'?color.layer:'transparent',fontWeight:tab==='in'?650:400,color:tab==='in'?color.text:color.muted}},'同步到 DSH'),
           h('button',{type:'button','data-testid':'external-sync-tab-out',onClick:()=>setTab('out'),style:{...button,background:tab==='out'?color.layer:'transparent',fontWeight:tab==='out'?650:400,color:tab==='out'?color.text:color.muted}},'反同步到外界')),
         h('div',{style:{display:tab==='in'?'flex':'none',gap:6,flexWrap:'wrap',alignItems:'center'}},
-          h('select',{value:source,onChange:e=>{setSource(e.target.value);const first=catalog?.discovered.find(i=>i.source===e.target.value);if(first)select(first);},style:{...button,padding:5}},h('option',{value:'codex'},`Codex (${catalog?.counts.codex ?? '…'})`),h('option',{value:'claude'},`Claude (${catalog?.counts.claude ?? '…'})`)),
+          h('select',{value:source,onChange:e=>{setSource(e.target.value);const first=catalog?.discovered.find(i=>i.source===e.target.value);if(first)select(first);},style:{...button,padding:5}},h('option',{value:'codex'},`Codex (${catalog?.counts.codex ?? '…'})`),h('option',{value:'claude'},`Claude (${catalog?.counts.claude ?? '…'})`),h('option',{value:'antigravity'},`Antigravity (${catalog?.counts.antigravity ?? '…'})`)),
           btn(refreshing?'刷新中…':'刷新',()=>refresh(),busy||refreshing,'external-sync-refresh'),btn('同步全部',()=>runSync(true),busy||refreshing||!catalog,'external-sync-all'),btn(busy?'处理中…':'同步所选',()=>runSync(false),busy||refreshing||!selected,'external-sync-selected'),
           btn('在 DSH 继续',handoff,busy||!selected?.dshSessionId,'external-sync-handoff'),
            h('select',{'data-testid':'external-sync-archive-months',value:archiveMonths,onChange:e=>setArchiveMonths(e.target.value),disabled:busy,style:{...button,padding:5},title:'置顶会话永不归档'},h('option',{value:'1'},'1个月前'),h('option',{value:'3'},'3个月前'),h('option',{value:'6'},'6个月前'),h('option',{value:'12'},'1年前')),

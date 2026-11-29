@@ -2,6 +2,33 @@
 
 All notable changes to `dsh-plugin-external-session-sync`.
 
+## 1.9.0 — 2026-11-29
+
+### Added
+
+- **Antigravity support.** A third source joins Codex and Claude Code in the picker. Each Antigravity
+  conversation is one SQLite database under `~/.gemini/antigravity{,-ide}/conversations/<cascade-id>.db`;
+  the reader walks `steps.step_payload` (protobuf) for the user prompt (`step_type 14`), the model's
+  reasoning (`15`), the turn summary (`23`) and the event time (field `5`), and recovers the project
+  from the `file://` root stored in `trajectory_metadata_blob`. Opened with SQLite's read-only flag;
+  listing is cached by file size + mtime, so a refresh costs ~10 ms warm.
+- Both Antigravity profiles are scanned: the desktop IDE and the standalone agent.
+
+### Verified
+
+- 96 stored conversations discovered on the development machine (87 agent + 9 IDE) with titles,
+  projects and timestamps.
+- One conversation imported end to end: 4 messages, workspace `e:\HS——ocean` attached, `/validate` OK.
+- Four new tests cover title selection, markdown-structure rejection and `file://` workspace recovery
+  (32 total).
+
+### Known limitation
+
+- Antigravity does not persist the assistant reply it renders; the sidecar `.pb` files are encrypted
+  (8.00 bits/byte). Imports carry prompts plus the `【思考】` reasoning trace, not final answers.
+
+
+
 ## 1.8.0 — 2026-11-10
 
 ### Changed

@@ -22,7 +22,7 @@ export const inject = [
 ];
 
 export const API = '/external-session-sync';
-const VERSION = '1.8.0';
+const VERSION = '1.9.0';
 const PACKAGE_ID = 'dsh-plugin-external-session-sync';
 const MAX_BODY_BYTES = 64 * 1024;
 const DIAGNOSTIC_EVENTS = 60;
@@ -412,7 +412,7 @@ export function apply(ctx) {
     {
       name: 'codex_sync_status',
       description: 'List external Codex and Claude conversations and their DSH sync state.',
-      parameters: { type: 'object', properties: { source: { type: 'string', enum: ['codex', 'claude'] }, limit: { type: 'number' } } },
+      parameters: { type: 'object', properties: { source: { type: 'string', enum: ['codex', 'claude', 'antigravity'] }, limit: { type: 'number' } } },
       run: async (args) => {
         const status = await engine.status(args);
         if (args.limit) status.discovered = status.discovered.slice(0, args.limit);
@@ -425,7 +425,7 @@ export function apply(ctx) {
       parameters: {
         type: 'object',
         properties: {
-          source: { type: 'string', enum: ['codex', 'claude'] },
+          source: { type: 'string', enum: ['codex', 'claude', 'antigravity'] },
           ids: { type: 'array', items: { type: 'string' } },
           limit: { type: 'number' },
         },
@@ -437,7 +437,7 @@ export function apply(ctx) {
       description: 'Read the newest visible user and assistant messages from an external conversation.',
       parameters: {
         type: 'object',
-        properties: { source: { type: 'string', enum: ['codex', 'claude'] }, id: { type: 'string' }, maxMessages: { type: 'number' } },
+        properties: { source: { type: 'string', enum: ['codex', 'claude', 'antigravity'] }, id: { type: 'string' }, maxMessages: { type: 'number' } },
         required: ['source', 'id'],
       },
       run: (args) => engine.conversation(args.source, args.id, args.maxMessages),

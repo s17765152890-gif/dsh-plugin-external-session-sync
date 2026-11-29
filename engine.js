@@ -20,6 +20,7 @@ import {
 import { nativeEvents, nativeId, canonicalCwd } from './native.js';
 import { discoverCodexThreads } from './discovery.js';
 import { readSessionAny } from './reverse.js';
+import { readAntigravityConversation, listAntigravitySessionsAsync } from './readers-antigravity.js';
 
 const visibleMessages = (events) =>
   events.filter((event) => event.type === 'user/message' || event.type === 'assistant/message');
@@ -53,8 +54,10 @@ export class SyncEngine {
 
   async discover(options = {}) {
     const out = [];
-    if (options.source !== 'claude') out.push(...discoverCodexThreads());
-    if (options.source !== 'codex') {
+    // An explicit source narrows the scan to that source only; no source means all three.
+    const wants = (source) => !options.source || options.source === source;
+    if (wants('codex')) out.push(...discoverCodexThreads());
+    if (wants('claude')) {
       for (const row of await listClaudeSessionsAsync()) {
         // A concurrently rotated file must not break the other source's list.
         try {
@@ -64,6 +67,10 @@ export class SyncEngine {
           // the file vanished between listing and stat
         }
       }
+    }
+    if (wants('antigravity')) {
+      // One SQLite database per conversation; the reader caches by size + mtime.
+      for (const row of await listAntigravitySessionsAsync()) out.push(row);
     }
     return out
       .filter((row) => options.includeSubagents !== false || !row.isSubagent)
@@ -85,6 +92,7 @@ export class SyncEngine {
       counts: {
         codex: discovered.filter((row) => row.source === 'codex').length,
         claude: discovered.filter((row) => row.source === 'claude').length,
+        antigravity: discovered.filter((row) => row.source === 'antigravity').length,
         synced: Object.keys(this.state.entries).length,
       },
       discovered: filtered.map((row) => {
@@ -112,7 +120,7 @@ export class SyncEngine {
   }
 
   async descriptor(source, id) {
-    if (!['codex', 'claude'].includes(source)) throw new Error('未知会话来源');
+    if (!['codex', 'claude', 'antigravity'].includes(source)) throw new Error('未知会话来源');
     const all = await this.discover({ source, includeSubagents: true });
     const item = all.find((row) => row.id === id);
     if (!item) throw new Error('找不到外部会话，请刷新列表');
@@ -124,7 +132,9 @@ export class SyncEngine {
     const conversation =
       source === 'codex'
         ? await readCodexThreadConversation(id, { maxMessages: 2000 })
-        : await readClaudeConversation(found.file);
+        : source === 'antigravity'
+          ? readAntigravityConversation(found.file || id)
+          : await readClaudeConversation(found.file);
     conversation.cwd = canonicalCwd(conversation.cwd || found.cwd);
     const limit = Math.max(1, Math.min(2000, Number(maxMessages) || 100));
     return {
@@ -174,7 +184,9 @@ export class SyncEngine {
     const conversation =
       row.source === 'codex'
         ? await readCodexThreadConversation(row.id)
-        : await readClaudeConversation(row.file);
+        : row.source === 'antigravity'
+          ? readAntigravityConversation(row.file || row.id)
+          : await readClaudeConversation(row.file);
     conversation.messages = conversation.messages.filter(
       (message) => (message.role === 'user' || message.role === 'assistant') && message.text?.trim(),
     );

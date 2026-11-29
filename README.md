@@ -8,7 +8,8 @@ A standard DSH (DeepSeek Harness) plugin bundle that imports **Codex** and **Cla
 
 ## Features
 
-- **One import list for both sources.** Codex rollouts and Claude Code JSONL are read directly, read-only.
+- **Three sources in one list: Codex, Claude Code and Antigravity.** Codex rollouts, Claude Code JSONL and Antigravity's per-conversation SQLite databases are all read directly and read-only.
+- **Honest Antigravity fidelity.** Antigravity stores the user prompt, the model's reasoning and a turn summary in `~/.gemini/antigravity{,-ide}/conversations/<id>.db`; the assistant reply the UI renders is not persisted (the sidecar `.pb` files are encrypted, 8.00 bits/byte). Antigravity imports therefore carry the prompts plus the reasoning trace, marked `【思考】`, and the project comes from the `file://` root recorded in `trajectory_metadata_blob`.
 - **Complete Codex history.** A single Codex thread is often split across many `rollout-*.jsonl` files; the reader merges every segment of the thread and sorts by timestamp, so an import contains the newest turns instead of only the first rollout.
 - **Uses Codex's own thread index.** Discovery reads `state_5.sqlite` so archived and continuation threads are not silently dropped, and it also finds a rollout that exists on disk before Codex indexes it.
 - **Native imports only.** Each chat is created through DSH's Session, Session Persistence, Session Controller and Workspace Registry APIs. No hand-written session log, no edited workspace index.
@@ -106,6 +107,7 @@ history is gone are never touched. Archiving is reversible with
 - A conversation whose original working directory no longer exists is imported into the plugin checkout's parent directory and flagged with a warning.
 - Imported sessions are snapshots: continuing inside DSH does not write back to Codex or Claude Code.
 - Codex reasoning items and tool payloads are intentionally dropped.
+- **Antigravity assistant replies are not importable**: the app persists only the reasoning/summary trace, so those imports show user prompts and `【思考】` reasoning instead of final answers. Antigravity tool calls are dropped as well.
 
 ## Tests
 
