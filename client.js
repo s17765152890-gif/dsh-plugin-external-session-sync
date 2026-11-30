@@ -2,7 +2,8 @@
 window.__ModuleLoader__.load({id:'dsh-plugin-external-session-sync',factory:(require)=>{
   const React=require('react');
   const h=React.createElement;
-  const ID='dsh-plugin-external-session-sync',PANEL_ID='dsh-plugin-codex-sync',KIND='external-session-sync',API='/external-session-sync';
+    const ID='dsh-plugin-external-session-sync',PANEL_ID='dsh-plugin-codex-sync',KIND='external-session-sync',API='/external-session-sync';
+    const SOURCE_LABEL={codex:"Codex",claude:"Claude",antigravity:"Antigravity",workbuddy:"WorkBuddy",trae:"TRAE",gemini:"Gemini CLI",kimi:"Kimi Code",opencode:"OpenCode",deepseekExport:"DeepSeek 导出"};
   fetch(API+'/client-state',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-DSH-Sync':'1'},body:JSON.stringify({kind:'client-imported'})}).catch(()=>{});
   let runtime,verifyId;
   const color={bg:'var(--dsw-alias-bg-base)',layer:'var(--dsw-alias-bg-layer-1)',border:'var(--dsw-alias-border-l1)',text:'var(--dsw-alias-label-primary)',muted:'var(--dsw-alias-label-secondary)'};
@@ -138,7 +139,7 @@ window.__ModuleLoader__.load({id:'dsh-plugin-external-session-sync',factory:(req
     async function load() {
       const token=++catalogRequest.current;setRefreshing(true);setError('');
       try {
-        const data=await api('/status?machine='+encodeURIComponent(machine));
+        const data=await api('/status?machine='+encodeURIComponent(machine)+'&source='+encodeURIComponent(source));
         if(!Array.isArray(data.discovered) || !data.counts)throw new Error('会话列表响应不完整，请重试');
         if(mounted.current && token===catalogRequest.current)setCatalog(data);
         return data;
@@ -151,8 +152,8 @@ window.__ModuleLoader__.load({id:'dsh-plugin-external-session-sync',factory:(req
         const data=await load();if(!mounted.current)return;
         const oldKeys=new Set(previous.map(i=>i.source+':'+i.id));
         const added=data.discovered.filter(i=>!oldKeys.has(i.source+':'+i.id));
-        const extra=data.counts.extra ?? 0;
-        setNotice('已刷新：Codex '+(data.counts.codex??0)+'，Claude '+(data.counts.claude??0)+'，Antigravity '+(data.counts.antigravity??0)+'，其他源 '+extra+(!initial?'；新增 '+added.length+' 个会话':'')+' · '+new Date(data.scannedAt || Date.now()).toLocaleTimeString());
+        const label={codex:'Codex',claude:'Claude',antigravity:'Antigravity',workbuddy:'WorkBuddy',trae:'TRAE',gemini:'Gemini CLI',kimi:'Kimi Code',opencode:'OpenCode',deepseekExport:'DeepSeek 导出'}[source]||source;
+        setNotice('已刷新 '+label+'：'+data.discovered.length+' 个会话'+(!initial?'；新增 '+added.length+' 个':'')+' · '+new Date(data.scannedAt || Date.now()).toLocaleTimeString());
         const target=info?.tab?.navigation?.params;
         const next=data.discovered.find(i=>selected?i.id===selected.id&&i.source===selected.source:target?i.id===target.id&&i.source===target.source:false) || data.discovered.find(i=>i.source===source) || data.discovered[0];
         if(next)select(next);else{setSelected(null);setConversation(null);request.current++;setLoading(false);}
@@ -311,16 +312,8 @@ window.__ModuleLoader__.load({id:'dsh-plugin-external-session-sync',factory:(req
           h('button',{type:'button','data-testid':'external-sync-tab-out',onClick:()=>setTab('out'),style:{...button,background:tab==='out'?color.layer:'transparent',fontWeight:tab==='out'?650:400,color:tab==='out'?color.text:color.muted}},'反同步到外界')),
         h('div',{style:{display:tab==='in'?'flex':'none',gap:6,flexWrap:'wrap',alignItems:'center'}},
           h('select',{'data-testid':'external-sync-machine',value:machine,onChange:e=>{setMachine(e.target.value);setCatalog(null);setSelected(null);setConversation(null);},style:{...button,padding:5},title:'同步来源机器（SSH 只读）'},(machines.length?machines:[{id:'local',label:'本机'}]).map(m=>h('option',{key:m.id,value:m.id},m.label||m.id))),
-          h('select',{value:source,onChange:e=>{setSource(e.target.value);const first=catalog?.discovered.find(i=>i.source===e.target.value);if(first)select(first);},style:{...button,padding:5}},
-            h('option',{value:'codex'},`Codex (${catalog?.counts.codex ?? '…'})`),
-            h('option',{value:'claude'},`Claude (${catalog?.counts.claude ?? '…'})`),
-            h('option',{value:'antigravity'},`Antigravity (${catalog?.counts.antigravity ?? '…'})`),
-            h('option',{value:'workbuddy'},`WorkBuddy (${catalog?.discovered?.filter(i=>i.source==='workbuddy').length ?? '…'})`),
-            h('option',{value:'trae'},'TRAE'),
-            h('option',{value:'gemini'},'Gemini CLI'),
-            h('option',{value:'kimi'},'Kimi Code'),
-            h('option',{value:'opencode'},'OpenCode'),
-            h('option',{value:'deepseekExport'},'DeepSeek 导出')),
+          h('select',{'data-testid':'external-sync-source',value:source,onChange:e=>{const next=e.target.value;setSource(next);setCatalog(null);setSelected(null);setConversation(null);request.current++;setLoading(false);setNotice('已选择 '+next+'，点「刷新」只读取该应用的会话');},style:{...button,padding:5}},
+            ['codex','claude','antigravity','workbuddy','trae','gemini','kimi','opencode','deepseekExport'].map(s=>h('option',{key:s,value:s},s===source&&catalog?`${SOURCE_LABEL[s]||s} (${catalog.discovered.length})`:`${SOURCE_LABEL[s]||s} (…)`))),
           btn(refreshing?'刷新中…':'刷新',()=>refresh(),busy||refreshing,'external-sync-refresh'),btn('同步全部',()=>runSync(true),busy||refreshing||!catalog,'external-sync-all'),btn(busy?'处理中…':'同步所选',()=>runSync(false),busy||refreshing||!selected,'external-sync-selected'),
           btn('在 DSH 继续',handoff,busy||!selected?.dshSessionId,'external-sync-handoff'),
            h('select',{'data-testid':'external-sync-archive-months',value:archiveMonths,onChange:e=>setArchiveMonths(e.target.value),disabled:busy,style:{...button,padding:5},title:'置顶会话永不归档'},h('option',{value:'1'},'1个月前'),h('option',{value:'3'},'3个月前'),h('option',{value:'6'},'6个月前'),h('option',{value:'12'},'1年前')),

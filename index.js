@@ -22,7 +22,7 @@ export const inject = [
 ];
 
 export const API = '/external-session-sync';
-const VERSION = '1.12.3';
+const VERSION = '1.13.0';
 const PACKAGE_ID = 'dsh-plugin-external-session-sync';
 const MAX_BODY_BYTES = 64 * 1024;
 const DIAGNOSTIC_EVENTS = 60;

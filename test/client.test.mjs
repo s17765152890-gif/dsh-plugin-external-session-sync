@@ -57,8 +57,8 @@ test('the refresh button reveals a newly created session and re-reads selected c
   const app=await harness();assert.ok(app.text(app.tree).includes('existing'));const before=app.reads;
   app.setRows([{source:'codex',id:'new',title:'newly found chat',cwd:'D:\\fixtures\\new-proj'},{source:'codex',id:'old',title:'existing'}]);
   await app.byTestId('external-sync-refresh').props.onClick();await app.settle();
-  assert.ok(app.text(app.tree).includes('newly found chat'));assert.ok(app.text(app.tree).includes('新增 1 个会话'));assert.ok(app.reads>before);
-  assert.ok(app.requests.filter(r=>r.url.endsWith('/status')).every(r=>r.options.cache==='no-store'));
+  assert.ok(app.text(app.tree).includes('newly found chat'));assert.ok(app.text(app.tree).includes('新增 1 个'));assert.ok(app.reads>before);
+  assert.ok(app.requests.filter(r=>r.url.includes('/status')).every(r=>r.options.cache==='no-store'));
 });
 test('refresh failure preserves the previous list, shows a retryable error, and a later click recovers',async()=>{
   const app=await harness();app.setFailure(true);

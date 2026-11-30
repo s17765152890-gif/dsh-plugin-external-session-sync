@@ -14,6 +14,15 @@
 
 All notable changes to `dsh-plugin-external-session-sync`.
 
+## 1.13.0 — 2026-11-30
+
+### Changed
+
+- **Refresh reads only the selected application.** The source dropdown now passes `source` to
+  `/status`, so choosing WorkBuddy and clicking Refresh scans only `~/.workbuddy/projects`
+  (~0.3s) instead of every tool (~35s). Switching sources clears the list and asks for a refresh;
+  the notice reports only that application's session count.
+
 ## 1.12.0 — 2026-11-30
 
 ### Added
