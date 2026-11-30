@@ -132,12 +132,13 @@ window.__ModuleLoader__.load({id:'dsh-plugin-external-session-sync',factory:(req
     const [catalog,setCatalog]=React.useState(null),[selected,setSelected]=React.useState(null),[conversation,setConversation]=React.useState(null);
     const [source,setSource]=React.useState('codex'),[query,setQuery]=React.useState(''),[busy,setBusy]=React.useState(false),[loading,setLoading]=React.useState(false),[refreshing,setRefreshing]=React.useState(true),[notice,setNotice]=React.useState('正在读取会话列表…'),[error,setError]=React.useState(''),[archiveMonths,setArchiveMonths]=React.useState('1');
     const [tab,setTab]=React.useState('in');
+     const [machine,setMachine]=React.useState('local'),[machines,setMachines]=React.useState([]);
     const [reverseRows,setReverseRows]=React.useState(null),[reverseBusy,setReverseBusy]=React.useState(false),[reverseNotice,setReverseNotice]=React.useState('');
     const [reverseGroups,setReverseGroups]=React.useState([]),[reverseTarget,setReverseTarget]=React.useState(null),[reversePreview,setReversePreview]=React.useState([]);
     async function load() {
       const token=++catalogRequest.current;setRefreshing(true);setError('');
       try {
-        const data=await api('/status');
+        const data=await api('/status?machine='+encodeURIComponent(machine));
         if(!Array.isArray(data.discovered) || !data.counts)throw new Error('会话列表响应不完整，请重试');
         if(mounted.current && token===catalogRequest.current)setCatalog(data);
         return data;
@@ -150,17 +151,20 @@ window.__ModuleLoader__.load({id:'dsh-plugin-external-session-sync',factory:(req
         const data=await load();if(!mounted.current)return;
         const oldKeys=new Set(previous.map(i=>i.source+':'+i.id));
         const added=data.discovered.filter(i=>!oldKeys.has(i.source+':'+i.id));
-        setNotice(`已刷新：Codex ${data.counts.codex}，Claude ${data.counts.claude}，Antigravity ${data.counts.antigravity ?? 0}`+(!initial?`；新增 ${added.length} 个会话`:'')+' · '+new Date(data.scannedAt || Date.now()).toLocaleTimeString());
+        const extra=data.counts.extra ?? 0;
+        setNotice('已刷新：Codex '+(data.counts.codex??0)+'，Claude '+(data.counts.claude??0)+'，Antigravity '+(data.counts.antigravity??0)+'，其他源 '+extra+(!initial?'；新增 '+added.length+' 个会话':'')+' · '+new Date(data.scannedAt || Date.now()).toLocaleTimeString());
         const target=info?.tab?.navigation?.params;
         const next=data.discovered.find(i=>selected?i.id===selected.id&&i.source===selected.source:target?i.id===target.id&&i.source===target.source:false) || data.discovered.find(i=>i.source===source) || data.discovered[0];
         if(next)select(next);else{setSelected(null);setConversation(null);request.current++;setLoading(false);}
         report('catalog-refreshed',{items:data.discovered.length,codex:data.counts.codex,claude:data.counts.claude,elapsedMs:Date.now()-started,added:added.length,initial,mode:main?'main':'right',newest:data.discovered.slice(0,3).map(i=>({id:i.id,title:i.title}))});
       }catch(e){if(mounted.current){setError(e.message);setNotice('刷新失败，可重试；上次加载的列表已保留');report('catalog-refresh-error',{error:e.message});}}
     }
-    React.useEffect(()=>{mounted.current=true;refresh(true);return()=>{mounted.current=false;catalogRequest.current++;request.current++;};},[]);
+    React.useEffect(()=>{mounted.current=true;refresh(true);api('/ssh/machines').then(d=>{if(mounted.current&&Array.isArray(d.machines))setMachines(d.machines);}).catch(()=>{});return()=>{mounted.current=false;catalogRequest.current++;request.current++;};},[]);
+    const firstMachine=React.useRef(true);
+    React.useEffect(()=>{if(firstMachine.current){firstMachine.current=false;return;}if(mounted.current)refresh(true);},[machine]);
     async function select(item) {
       const token=++request.current;setSelected(item);setSource(item.source);setLoading(true);setError('');setConversation(null);
-      try {const data=await api('/conversation?source='+item.source+'&id='+encodeURIComponent(item.id)+'&maxMessages=100');if(token!==request.current)return;setConversation(data);}
+      try {const data=await api('/conversation?source='+item.source+'&id='+encodeURIComponent(item.id)+'&maxMessages=100&machine='+encodeURIComponent(item.machineId||machine));if(token!==request.current)return;setConversation(data);}
       catch(e){if(token===request.current)setError(e.message);}finally{if(token===request.current)setLoading(false);}
     }
     React.useEffect(()=>{
@@ -175,7 +179,7 @@ window.__ModuleLoader__.load({id:'dsh-plugin-external-session-sync',factory:(req
       if(!all && !selected)return;
       setBusy(true);setError('');setNotice('正在读取并导入 '+(all?'所有会话':'所选会话')+'…');
       try {
-        const result=await api('/sync',all?{source}:{source:selected.source,ids:[selected.id]});
+        const result=await api('/sync',all?{source,machine}:{source:selected.source,ids:[selected.id],machine});
         const repaired=result.repaired?.length || 0;
         const ready=[...result.imported,...result.skipped].find(item=>item.id && item.workspaceAttached);
         setNotice(`同步完成：新增 ${result.imported.length}，已同步 ${result.skipped.length}，修复项目关联 ${repaired}，失败 ${result.failed.length}`+(!all&&ready?`\n${ready.title}（${ready.messages} 条消息）已加入项目「${ready.workspaceTitle}」。可点击“在 DSH 继续”。`:'')+(result.imported.find(i=>i.warning)?.warning?'\n'+result.imported.find(i=>i.warning).warning:''));
@@ -306,7 +310,17 @@ window.__ModuleLoader__.load({id:'dsh-plugin-external-session-sync',factory:(req
           h('button',{type:'button','data-testid':'external-sync-tab-in',onClick:()=>setTab('in'),style:{...button,background:tab==='in'?color.layer:'transparent',fontWeight:tab==='in'?650:400,color:tab==='in'?color.text:color.muted}},'同步到 DSH'),
           h('button',{type:'button','data-testid':'external-sync-tab-out',onClick:()=>setTab('out'),style:{...button,background:tab==='out'?color.layer:'transparent',fontWeight:tab==='out'?650:400,color:tab==='out'?color.text:color.muted}},'反同步到外界')),
         h('div',{style:{display:tab==='in'?'flex':'none',gap:6,flexWrap:'wrap',alignItems:'center'}},
-          h('select',{value:source,onChange:e=>{setSource(e.target.value);const first=catalog?.discovered.find(i=>i.source===e.target.value);if(first)select(first);},style:{...button,padding:5}},h('option',{value:'codex'},`Codex (${catalog?.counts.codex ?? '…'})`),h('option',{value:'claude'},`Claude (${catalog?.counts.claude ?? '…'})`),h('option',{value:'antigravity'},`Antigravity (${catalog?.counts.antigravity ?? '…'})`)),
+          h('select',{'data-testid':'external-sync-machine',value:machine,onChange:e=>{setMachine(e.target.value);setCatalog(null);setSelected(null);setConversation(null);},style:{...button,padding:5},title:'同步来源机器（SSH 只读）'},(machines.length?machines:[{id:'local',label:'本机'}]).map(m=>h('option',{key:m.id,value:m.id},m.label||m.id))),
+          h('select',{value:source,onChange:e=>{setSource(e.target.value);const first=catalog?.discovered.find(i=>i.source===e.target.value);if(first)select(first);},style:{...button,padding:5}},
+            h('option',{value:'codex'},`Codex (${catalog?.counts.codex ?? '…'})`),
+            h('option',{value:'claude'},`Claude (${catalog?.counts.claude ?? '…'})`),
+            h('option',{value:'antigravity'},`Antigravity (${catalog?.counts.antigravity ?? '…'})`),
+            h('option',{value:'workbuddy'},`WorkBuddy (${catalog?.discovered?.filter(i=>i.source==='workbuddy').length ?? '…'})`),
+            h('option',{value:'trae'},'TRAE'),
+            h('option',{value:'gemini'},'Gemini CLI'),
+            h('option',{value:'kimi'},'Kimi Code'),
+            h('option',{value:'opencode'},'OpenCode'),
+            h('option',{value:'deepseekExport'},'DeepSeek 导出')),
           btn(refreshing?'刷新中…':'刷新',()=>refresh(),busy||refreshing,'external-sync-refresh'),btn('同步全部',()=>runSync(true),busy||refreshing||!catalog,'external-sync-all'),btn(busy?'处理中…':'同步所选',()=>runSync(false),busy||refreshing||!selected,'external-sync-selected'),
           btn('在 DSH 继续',handoff,busy||!selected?.dshSessionId,'external-sync-handoff'),
            h('select',{'data-testid':'external-sync-archive-months',value:archiveMonths,onChange:e=>setArchiveMonths(e.target.value),disabled:busy,style:{...button,padding:5},title:'置顶会话永不归档'},h('option',{value:'1'},'1个月前'),h('option',{value:'3'},'3个月前'),h('option',{value:'6'},'6个月前'),h('option',{value:'12'},'1年前')),
@@ -387,3 +401,5 @@ window.__ModuleLoader__.load({id:'dsh-plugin-external-session-sync',factory:(req
   }
   return {apply,inject};
 }});
+
+// build-marker: reverse-full-pane 1.7.3
