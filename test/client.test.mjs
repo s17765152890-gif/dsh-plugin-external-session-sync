@@ -15,7 +15,8 @@ async function harness(options={}) {
   const reply=(payload,status=200)=>({ok:status<400,status,text:async()=>JSON.stringify(payload)});
   const fetch=async(url,requestOptions)=>{
     requests.push({url,options:requestOptions});
-    if(url.endsWith('/status')){if(fail)throw new Error('test connection failure');return reply({counts:{codex:rows.length,claude:0},discovered:rows,scannedAt:Date.now()});}
+    if(url.includes('/status')){if(fail)throw new Error('test connection failure');return reply({counts:{codex:rows.length,claude:0},discovered:rows,scannedAt:Date.now()});}
+    if(url.includes('/ssh/machines')){return reply({machines:[{id:'local',label:'本机'}]});}
     if(url.includes('/conversation?')){reads++;return reply({title:'context',source:'codex',messages:[{role:'user',text:'turn '+reads}],totalMessages:1});}
     if(url.endsWith('/archive')){const payload=JSON.parse(requestOptions.body);return reply({requested:payload.sessionIds.length,archived:payload.sessionIds,skippedPinned:[],failed:[],deletedWorkspaces:[]});}
     return reply({ok:true});
