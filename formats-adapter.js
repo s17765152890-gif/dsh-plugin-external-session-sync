@@ -11,13 +11,15 @@ import path from 'node:path';
 import os from 'node:os';
 import { scanMachine } from './formats/discovery.js';
 import { readJsonlDelta } from './formats/adapters.js';
-import { LocalTransport } from './formats/transports.js';
+import { LocalTransport, transportForMachine } from './formats/transports.js';
+import { discoverMachines } from './formats/sshconfig.js';
+import { systemSshAvailable } from './formats/openssh.js';
 import { listOpenCodeSessions, readOpenCodeMessages } from './formats/opencode.js';
 import { shortenTitle } from './formats/discovery.js';
 
 const EXTRA_KINDS = new Set(['workbuddy', 'trae', 'gemini', 'kimi']);
 const CACHE_MS = 30_000;
-let scanCache = null;
+let scanCache = new Map();
 const convCache = new Map();
 
 /** Kinds handled by these adapters (Codex/Claude/Antigravity stay with our own readers). */
@@ -27,15 +29,38 @@ function isOurKind(kind) {
   return ['codex', 'claude', 'antigravity'].includes(kind);
 }
 
+/** List local + SSH machines from ~/.ssh/config. Read-only, no connection is made. */
+export async function listMachines() {
+  const { machines, warnings } = await discoverMachines();
+  return { machines, warnings, sshAvailable: await systemSshAvailable() };
+}
+
+/** A read-only transport for one machine; credentials are resolved by key path only. */
+async function transportFor(machineId, machineList) {
+  if (!machineId || machineId === 'local') return new LocalTransport();
+  const machines = machineList || (await listMachines()).machines;
+  const machine = machines.find((item) => item.id === machineId);
+  if (!machine) throw new Error(`未知机器：${machineId}`);
+  if (machine.kind === 'local') return new LocalTransport();
+  // No DSH credential store is touched: the key comes from the machine's own
+  // IdentityFile or a conventional default. Read-only discovery only.
+  return transportForMachine(machine, machines, { resolve: async () => undefined }, undefined, undefined, {
+    defaultKeyDir: path.join(os.homedir(), '.ssh'),
+  });
+}
+
 /**
  * Discover additional sources. Returns rows in our shape, tagged source=<kind>.
  * Uses a short TTL cache because a full scan costs ~25s on this machine.
  */
-export async function discoverExtra({ source, force = false } = {}) {
+export async function discoverExtra({ source, force = false, machine: machineId = 'local' } = {}) {
   const now = Date.now();
-  if (scanCache && !force && now - scanCache.at < CACHE_MS) return filterExtra(scanCache.rows, source);
-  const transport = new LocalTransport();
-  const result = await scanMachine({ id: 'local' }, { transport });
+  const cacheKey = machineId || 'local';
+  const cached = scanCache.get(cacheKey);
+  if (cached && !force && now - cached.at < CACHE_MS) return filterExtra(cached.rows, source);
+  const machines = (await listMachines()).machines;
+  const transport = await transportFor(machineId, machines);
+  const result = await scanMachine({ id: machineId || 'local' }, { transport });
   const rows = [];
   for (const item of result.sessions) {
     const kind = item.kind;
@@ -81,7 +106,7 @@ export async function discoverExtra({ source, force = false } = {}) {
   } catch {
     // An unavailable OpenCode DB must not break the other sources.
   }
-  scanCache = { at: now, rows };
+  scanCache.set(cacheKey, { at: now, rows });
   return filterExtra(rows, source);
 }
 
@@ -92,7 +117,7 @@ function filterExtra(rows, source) {
 }
 
 export async function clearExtraCache() {
-  scanCache = null;
+  scanCache.clear();
   convCache.clear();
 }
 

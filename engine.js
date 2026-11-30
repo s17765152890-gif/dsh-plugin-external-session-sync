@@ -120,16 +120,16 @@ export class SyncEngine {
     };
   }
 
-  async descriptor(source, id) {
+  async descriptor(source, id, machine) {
     if (!['codex', 'claude', 'antigravity', 'workbuddy', 'trae', 'gemini', 'kimi', 'opencode', 'deepseekExport'].includes(source)) throw new Error('未知会话来源');
-    const all = await this.discover({ source, includeSubagents: true });
+    const all = await this.discover({ source, machine, includeSubagents: true });
     const item = all.find((row) => row.id === id);
     if (!item) throw new Error('找不到外部会话，请刷新列表');
     return item;
   }
 
-  async conversation(source, id, maxMessages = 100) {
-    const found = await this.descriptor(source, id);
+  async conversation(source, id, maxMessages = 100, machine) {
+    const found = await this.descriptor(source, id, machine);
     const conversation = ['codex', 'claude', 'antigravity'].includes(source)
       ? (source === 'codex'
         ? await readCodexThreadConversation(id, { maxMessages: 2000 })
@@ -209,7 +209,7 @@ export class SyncEngine {
   }
 
   async run(options = {}) {
-    const all = await this.discover({ source: options.source });
+    const all = await this.discover({ source: options.source, machine: options.machine });
     const ids = options.ids ? new Set(options.ids) : null;
     const filtered = all.filter((row) => !ids || ids.has(row.id));
     const selected = options.limit && options.limit > 0 ? filtered.slice(0, Math.min(1000, options.limit)) : filtered;

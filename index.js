@@ -6,7 +6,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { SyncEngine } from './engine.js';
 import { nativeEvents } from './native.js';
-import { planReverse, appendTurns, readRolloutFacts, turnRecords, readSessionHeader, readSessionAny, readHeaderAny, sessionMessages, pendingTurns, prefixMatches, targetRollout, newRolloutPath, exportRecords } from './reverse.js';
+import { planReverse, appendTurns, readRolloutFacts, turnRecords, readSessionHeader, readSessionAny, readHeaderAny, sessionMessages, pendingTurns, prefixMatches, targetRollout, newRolloutPath, exportRecords, targetClaudeFile, claudeTurnRecords, appendClaudeTurns } from './reverse.js';
 
 export const name = 'dsh-plugin-external-session-sync';
 
@@ -22,7 +22,7 @@ export const inject = [
 ];
 
 export const API = '/external-session-sync';
-const VERSION = '1.11.1';
+const VERSION = '1.12.2';
 const PACKAGE_ID = 'dsh-plugin-external-session-sync';
 const MAX_BODY_BYTES = 64 * 1024;
 const DIAGNOSTIC_EVENTS = 60;
@@ -87,11 +87,16 @@ export function apply(ctx) {
   }
 
   route('/status', 'GET', async (req, res, url) =>
-    send(res, await engine.status({ source: url.searchParams.get('source') || undefined, q: url.searchParams.get('q') || '' })),
+    send(res, await engine.status({ source: url.searchParams.get('source') || undefined, q: url.searchParams.get('q') || '', machine: url.searchParams.get('machine') || 'local' })),
   );
-  route('/conversation', 'GET', async (req, res, url) =>
-    send(res, await engine.conversation(url.searchParams.get('source'), url.searchParams.get('id'), url.searchParams.get('maxMessages'))),
-  );
+    route('/conversation', 'GET', async (req, res, url) =>
+      send(res, await engine.conversation(url.searchParams.get('source'), url.searchParams.get('id'), url.searchParams.get('maxMessages'), url.searchParams.get('machine') || 'local')),
+    );
+
+    route('/ssh/machines', 'GET', async (req, res) => {
+      const { listMachines } = await import('./formats-adapter.js');
+      send(res, await listMachines());
+    });
 
   route('/sync', 'POST', async (req, res) => {
     lastSync = await engine.sync(await readBody(req));
@@ -359,6 +364,25 @@ export function apply(ctx) {
       }
 
       const {key,entry,boundary,parentMessages,forked}=resolved;
+      if(key.startsWith('claude:')){
+        const target=targetClaudeFile(key);
+        if(!target){results.push({sessionId:requested,key,mode:'append',error:'该 Claude 会话文件已不存在，无法回写'});continue;}
+        const turns=pendingTurns(messages,boundary);
+        if(!turns.length){results.push({sessionId:requested,key,mode:'append',turns:0,note:'没有仅存在于 DSH 的新轮次'});continue;}
+        const records=await claudeTurnRecords({file:target,turns,title:entry.title,cwd:read.meta.cwd});
+        if(dryRun){
+          results.push({sessionId:requested,key,mode:'append',source:'claude',rollout:target,turns:turns.length,records:records.length,sample:records.slice(0,2),dryRun:true});
+          continue;
+        }
+        try{
+          const written=appendClaudeTurns(target,records);
+          entry.reversed={...(entry.reversed||{}),[requested]:{turns:turns.length,messages:messages.length,at:Date.now()}};
+          entry.reverseThrough=(Number(entry.reverseThrough)||0)+turns.length;
+          engine.save();
+          results.push({sessionId:requested,key,mode:'append',source:'claude',rollout:target,turns:turns.length,records:records.length,...written});
+        }catch(error){results.push({sessionId:requested,key,source:'claude',error:'Claude 回写失败：'+error.message});}
+        continue;
+      }
       if(forked && !prefixMatches(messages,parentMessages)){
         results.push({sessionId:requested,key,error:'fork 的种子前缀与父会话不一致，拒绝回写'});
         continue;

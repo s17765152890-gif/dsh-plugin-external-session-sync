@@ -449,3 +449,61 @@ export async function readHeaderAny(ctx, sessionId) {
   }
   return readSessionHeader(sessionId);
 }
+/* ------------------------------------------------------------------ *
+ * Claude reverse sync.                                                *
+ * Claude Code stores one conversation per JSONL file under             *
+ * ~/.claude/projects/<slug>/<uuid>.jsonl. DSH-imported sessions carry   *
+ * a `claude:<file>` key, so the target file is that path verbatim.      *
+ * Lines are rendered with dsh-conversation-sync's verified writer and  *
+ * appended with the same backup + re-read verification as Codex.       *
+ * ------------------------------------------------------------------ */
+
+/** Resolve the Claude JSONL target from a `claude:<path>` mapping key. */
+export function targetClaudeFile(key) {
+  if (!key || !key.startsWith('claude:')) return null;
+  const ref = key.slice('claude:'.length);
+  if (!ref) return null;
+  // Older mapping keys store only the file stem; resolve it under ~/.claude/projects.
+  if (path.isAbsolute(ref)) return fs.existsSync(ref) ? ref : null;
+  const fileName = ref.endsWith('.jsonl') ? ref : `${ref}.jsonl`;
+  const root = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'projects');
+  const pending = [root];
+  while (pending.length) {
+    const dir = pending.pop();
+    let entries = [];
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { continue; }
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) pending.push(full);
+      else if (entry.name === fileName) return full;
+    }
+  }
+  return null;
+}
+
+/** Build Claude Code JSONL lines for the turns that exist only in DSH. */
+export async function claudeTurnRecords({ file, turns, title, cwd }) {
+  const { renderSessionLines } = await import('./formats/native.js');
+  const sessionId = path.basename(file, '.jsonl');
+  const exchanges = turns.map((turn, index) => ({
+    role: turn.role === 'assistant' ? 'assistant' : 'user',
+    text: turn.text,
+    time: turn.time || Date.now(),
+    seq: index,
+  }));
+  const text = renderSessionLines('claude', exchanges, { sessionId, title, cwd });
+  return text.split('\n').filter((line) => line.trim()).map((line) => JSON.parse(line));
+}
+
+/** Append Claude records with a byte backup and a re-read verification. */
+export function appendClaudeTurns(file, records) {
+  if (!file || !fs.existsSync(file)) throw new Error('Claude 会话文件不存在');
+  const backup = `${file}.dsh-sync-backup-${Date.now()}`;
+  fs.copyFileSync(file, backup);
+  const text = records.map((record) => JSON.stringify(record)).join('\n') + '\n';
+  fs.appendFileSync(file, text, 'utf8');
+  const lines = fs.readFileSync(file, 'utf8').split('\n').filter((line) => line.trim());
+  const tail = lines.slice(-records.length).map((line) => JSON.parse(line));
+  const ok = tail.length === records.length && tail.every((line) => line.dshSyncId && line.type);
+  return { backup, appended: records.length, verified: ok };
+}

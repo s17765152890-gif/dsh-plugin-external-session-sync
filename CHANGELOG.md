@@ -14,6 +14,25 @@
 
 All notable changes to `dsh-plugin-external-session-sync`.
 
+## 1.12.0 — 2026-11-30
+
+### Added
+
+- **SSH read-only discovery.** `/ssh/machines` lists the local machine plus hosts from
+  `~/.ssh/config` (including jump hosts); `/status`, `/conversation` and `/sync` accept a
+  `machine` parameter so remote sessions can be discovered and imported. Remote access is
+  strictly read-only — nothing writes back to a remote machine.
+- **Claude Code reverse sync.** Sessions mapped to `claude:<file>` can now write their DSH-only
+  turns back into the originating JSONL with a byte backup and re-read verification, using the
+  same verified renderer as Codex reverse sync. Filename-only mapping keys are resolved under
+  `~/.claude/projects`.
+
+### Verified
+
+- `/ssh/machines` returns the local machine with `sshAvailable: true`; local reads still work.
+- Claude reverse dry-run resolves the real JSONL; the writer was verified on a temp file
+  (backup, append, re-read, correct roles and text).
+
 ## 1.11.0 — 2026-11-30
 
 ### Added
