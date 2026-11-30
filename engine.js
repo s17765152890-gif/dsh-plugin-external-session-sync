@@ -20,7 +20,8 @@ import {
 import { nativeEvents, nativeId, canonicalCwd } from './native.js';
 import { discoverCodexThreads } from './discovery.js';
 import { readSessionAny } from './reverse.js';
-import { readAntigravityConversation, listAntigravitySessionsAsync } from './readers-antigravity.js';
+import { readAntigravityConversation, listAntigravitySessionsAsync } from './readers-antigravity.js'
+import { discoverExtra, readExtraConversation } from './formats-adapter.js';
 
 const visibleMessages = (events) =>
   events.filter((event) => event.type === 'user/message' || event.type === 'assistant/message');
@@ -120,7 +121,7 @@ export class SyncEngine {
   }
 
   async descriptor(source, id) {
-    if (!['codex', 'claude', 'antigravity'].includes(source)) throw new Error('未知会话来源');
+    if (!['codex', 'claude', 'antigravity', 'workbuddy', 'trae', 'gemini', 'kimi', 'opencode', 'deepseekExport'].includes(source)) throw new Error('未知会话来源');
     const all = await this.discover({ source, includeSubagents: true });
     const item = all.find((row) => row.id === id);
     if (!item) throw new Error('找不到外部会话，请刷新列表');
@@ -129,12 +130,13 @@ export class SyncEngine {
 
   async conversation(source, id, maxMessages = 100) {
     const found = await this.descriptor(source, id);
-    const conversation =
-      source === 'codex'
+    const conversation = ['codex', 'claude', 'antigravity'].includes(source)
+      ? (source === 'codex'
         ? await readCodexThreadConversation(id, { maxMessages: 2000 })
         : source === 'antigravity'
           ? readAntigravityConversation(found.file || id)
-          : await readClaudeConversation(found.file);
+          : await readClaudeConversation(found.file))
+      : await readExtraConversation(found);
     conversation.cwd = canonicalCwd(conversation.cwd || found.cwd);
     const limit = Math.max(1, Math.min(2000, Number(maxMessages) || 100));
     return {
@@ -181,12 +183,13 @@ export class SyncEngine {
 
   async readSource(row) {
     // A durable import is never capped the way a preview is.
-    const conversation =
-      row.source === 'codex'
+    const conversation = ['codex', 'claude', 'antigravity'].includes(row.source)
+      ? (row.source === 'codex'
         ? await readCodexThreadConversation(row.id)
         : row.source === 'antigravity'
           ? readAntigravityConversation(row.file || row.id)
-          : await readClaudeConversation(row.file);
+          : await readClaudeConversation(row.file))
+      : await readExtraConversation(row);
     conversation.messages = conversation.messages.filter(
       (message) => (message.role === 'user' || message.role === 'assistant') && message.text?.trim(),
     );

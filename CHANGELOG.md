@@ -14,6 +14,22 @@
 
 All notable changes to `dsh-plugin-external-session-sync`.
 
+## 1.11.0 — 2026-11-30
+
+### Added
+
+- **More sources, imported through the same pipeline.** Vendored the format/transport modules from
+  `dsh-conversation-sync` into `formats/` and added a thin adapter: WorkBuddy / CodeBuddy, TRAE CLI,
+  Gemini CLI, Kimi Code and OpenCode now appear in the picker alongside Codex / Claude / Antigravity.
+  The existing Codex / Claude / Antigravity readers are untouched.
+- Discovery is cached for 30s (a full local scan finds ~920 sessions; ~35s cold, cached after).
+- Tool results stay lossless JSON; new sources are whitelisted in `/status` and the tools.
+
+### Verified
+
+- WorkBuddy: 279 sessions discovered, one imported end to end (3 messages, workspace attached,
+  `/validate` OK). Antigravity still reads full assistant replies via `transcript.jsonl`.
+
 ## 1.10.0 — 2026-11-30
 
 ### Fixed

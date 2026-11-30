@@ -8,7 +8,7 @@ A standard DSH (DeepSeek Harness) plugin bundle that imports **Codex** and **Cla
 
 ## Features
 
-- **Three sources in one list: Codex, Claude Code and Antigravity.** Codex rollouts, Claude Code JSONL and Antigravity's per-conversation SQLite databases are all read directly and read-only.
+- **Many sources in one list.** Codex, Claude Code, Antigravity, WorkBuddy / CodeBuddy, TRAE CLI, Gemini CLI, Kimi Code and OpenCode are discovered and imported read-only; Codex / Claude / Antigravity keep their mature readers, other formats use vendored adapters.
 - **Honest Antigravity fidelity.** Antigravity stores the user prompt, the model's reasoning and a turn summary in `~/.gemini/antigravity{,-ide}/conversations/<id>.db`; the assistant reply the UI renders is not persisted (the sidecar `.pb` files are encrypted, 8.00 bits/byte). Antigravity imports therefore carry the prompts plus the reasoning trace, marked `【思考】`, and the project comes from the `file://` root recorded in `trajectory_metadata_blob`.
 - **Complete Codex history.** A single Codex thread is often split across many `rollout-*.jsonl` files; the reader merges every segment of the thread and sorts by timestamp, so an import contains the newest turns instead of only the first rollout.
 - **Uses Codex's own thread index.** Discovery reads `state_5.sqlite` so archived and continuation threads are not silently dropped, and it also finds a rollout that exists on disk before Codex indexes it.
