@@ -204,7 +204,20 @@ export function listAntigravitySessions() {
         isSubagent: false,
         firstUserText: firstUser ? safeText(firstUser).slice(0, 400) : null,
       };
-      listCache.set(file, { key, row });
+      if (row) {
+        listCache.set(file, { key, row });
+        rows.push(row);
+      }
+    }
+  }
+  // Some conversations never write a transcript (the IDE profile leaves a zero-byte
+  // file, and older ones have no brain directory at all) while the cascade database
+  // still holds every turn. List those from the database so they are not invisible.
+  const seen = new Set(rows.map((row) => row.id));
+  for (const root of antigravityRoots()) {
+    for (const row of listAntigravityFromDatabase(root)) {
+      if (seen.has(row.id)) continue;
+      seen.add(row.id);
       rows.push(row);
     }
   }
@@ -231,7 +244,10 @@ export function readAntigravityConversation(idOrFile) {
   // Without a brain directory the cascade database may still hold the turns, which is
   // the case for sessions that never rotated a transcript log.
   if (!dir) {
-    const bare = String(idOrFile).replace(/\.jsonl$/, '').split(/[\\/]/).pop();
+    const bare = String(idOrFile)
+      .replace(/\.(jsonl|db)$/i, '')
+      .split(/[\\/]/)
+      .pop();
     for (const root of antigravityRoots()) {
       const fallback = readAntigravitySqlite(root.config, bare);
       if (fallback.length) {
@@ -401,6 +417,87 @@ export function readAntigravitySqlite(configDir, id) {
   }
 }
 
+
+const dbListCache = new Map();
+
+/**
+ * Rows for conversations that exist only as a cascade database.
+ * Cached by file size + mtime, because opening every database on each scan is the
+ * expensive part. Only the cheapest queries are used: step count and the first prompt.
+ */
+function listAntigravityFromDatabase(root) {
+  const dir = path.join(root.config, 'conversations');
+  let entries = [];
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const rows = [];
+  for (const entry of entries) {
+    if (!entry.isFile() || !entry.name.endsWith('.db')) continue;
+    const id = entry.name.slice(0, -'.db'.length);
+    const file = path.join(dir, entry.name);
+    let stat;
+    try {
+      stat = fs.statSync(file);
+    } catch {
+      continue;
+    }
+    const key = `${stat.size}:${Math.trunc(stat.mtimeMs)}`;
+    const cached = dbListCache.get(file);
+    if (cached && cached.key === key) {
+      rows.push(cached.row);
+      continue;
+    }
+    let row = null;
+    let db;
+    try {
+      db = new DatabaseSync(file, { readOnly: true, timeout: 1200 });
+      const steps = db.prepare('select count(*) c from steps').get();
+      const first = db
+        .prepare('select step_payload from steps where step_type=14 order by idx limit 1')
+        .get();
+      const total = Number(steps && steps.c) || 0;
+      if (!total) continue;
+      let firstUser = null;
+      if (first && first.step_payload) {
+        const top = pbFields(Buffer.from(first.step_payload));
+        const inner = pbSub(top, 19);
+        const text = inner ? pbText(pbSub(pbFields(inner), 2)) : null;
+        if (text) firstUser = safeText(text.trim());
+      }
+      row = {
+        id,
+        source: 'antigravity',
+        profile: root.profile,
+        file,
+        title: firstUser ? firstUser.split('\n')[0].slice(0, 120) : '未命名会话',
+        cwd: antigravityCwd(root.config, id),
+        updatedAt: Math.trunc(stat.mtimeMs),
+        userMessages: null,
+        steps: total,
+        revision: key,
+        isSubagent: false,
+        firstUserText: firstUser ? firstUser.slice(0, 400) : null,
+        fromDatabase: true,
+      };
+    } catch {
+      row = null;
+    } finally {
+      try {
+        db && db.close();
+      } catch {
+        /* already closed */
+      }
+    }
+    if (row) {
+      dbListCache.set(file, { key, row });
+      rows.push(row);
+    }
+  }
+  return rows;
+}
 /**
  * Append DSH-side turns into the Antigravity transcript.
  * Marks every line with `dshSyncId` so a later import ignores what we wrote.

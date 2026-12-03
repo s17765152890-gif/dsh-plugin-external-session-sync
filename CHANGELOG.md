@@ -14,6 +14,17 @@
 
 All notable changes to `dsh-plugin-external-session-sync`.
 
+## 1.14.0 — 2026-12-03
+
+### Added
+
+- **Antigravity sessions that only exist as a database are now listed.** Some conversations never
+  write a `transcript.jsonl` (the IDE profile leaves a zero-byte file; older ones have no `brain`
+  directory at all) while `conversations/<id>.db` still holds every turn. Discovery now falls back
+  to those databases, so the sessions appear in the list and import normally. On this machine the
+  list grows from 104 to 113 sessions, and the IDE profile from 2 to 11.
+- Database rows are cached by file size + mtime, so a repeat scan is ~40 ms instead of ~1 s.
+
 ## 1.13.1 — 2026-12-03
 
 ### Added
