@@ -1447,3 +1447,243 @@ function newest(files) {
   withStat.sort((a, b) => b.st.mtimeMs - a.st.mtimeMs)
   return withStat[0]?.f ?? files[0]
 }
+
+/* ------------------------------------------------------------------ *
+ * Antigravity (Google) — SQLite stores                               *
+ *   ~/.gemini/antigravity/conversation_summaries.db                   *
+ *     conversation_summaries(conversation_id, title, step_count,      *
+ *       last_modified_time, workspace_uris, project_id, ...)          *
+ *   ~/.gemini/antigravity/conversations/<conversation-id>.db          *
+ *     steps(idx, step_type, step_payload) — protobuf payloads:        *
+ *       step_type 14 = user turn   (field 19 -> inner field 2 text)   *
+ *       step_type 15 = agent turn  (field 20 -> inner field 1 text)   *
+ * Read-only: both databases are opened with SQLite's readOnly flag.   *
+ * ------------------------------------------------------------------ */
+
+export const ANTIGRAVITY_ROOT =
+  process.env.ANTIGRAVITY_HOME || path.join(home, '.gemini', 'antigravity')
+
+/** Minimal protobuf wire-format reader: enough for the step payloads above. */
+function protobufFields(buf) {
+  const out = []
+  let i = 0
+  while (i < buf.length) {
+    let key = 0
+    let shift = 0
+    while (i < buf.length) {
+      const b = buf[i++]
+      key += (b & 0x7f) * Math.pow(2, shift)
+      shift += 7
+      if (!(b & 0x80)) break
+    }
+    const field = Math.floor(key / 8)
+    const wire = key & 7
+    if (wire === 0) {
+      let value = 0
+      let s = 0
+      while (i < buf.length) {
+        const b = buf[i++]
+        value += (b & 0x7f) * Math.pow(2, s)
+        s += 7
+        if (!(b & 0x80)) break
+      }
+      out.push({ field, wire, value })
+    } else if (wire === 2) {
+      let len = 0
+      let s = 0
+      while (i < buf.length) {
+        const b = buf[i++]
+        len += (b & 0x7f) * Math.pow(2, s)
+        s += 7
+        if (!(b & 0x80)) break
+      }
+      out.push({ field, wire, bytes: buf.subarray(i, i + len) })
+      i += len
+    } else if (wire === 5) i += 4
+    else if (wire === 1) i += 8
+    else break
+  }
+  return out
+}
+
+const validAntigravityId = (id) => typeof id === 'string' && /^[a-z0-9][a-z0-9_-]{0,127}$/i.test(id)
+
+const pbSub = (fields, n) => fields.find((f) => f.field === n && f.wire === 2)?.bytes
+const pbNum = (fields, n) => fields.find((f) => f.field === n && f.wire === 0)?.value
+
+function pbText(bytes) {
+  if (!bytes) return null
+  try {
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+    // Reject binary blobs (images) that happen to decode as UTF-8.
+    return /[\x00-\x08\x0e-\x1f]/.test(text) ? null : text
+  } catch {
+    return null
+  }
+}
+
+/** `2026-12-03 07:11:28.5315239+00:00` -> epoch ms. */
+function antigravityTime(value) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:?\d{2})?$/.exec(String(value || ''))
+  if (!m) return null
+  const [, y, mo, d, hh, mm, ss, frac, zone] = m
+  let ms = Date.UTC(+y, +mo - 1, +d, +hh, +mm, +ss)
+  if (frac) ms += Math.round(Number(`0.${frac}`) * 1000)
+  if (zone && zone !== 'Z') {
+    const z = /([+-])(\d{2}):?(\d{2})/.exec(zone)
+    if (z) ms -= (z[1] === '-' ? -1 : 1) * (Number(z[2]) * 60 + Number(z[3])) * 60000
+  }
+  return Number.isFinite(ms) ? ms : null
+}
+
+/** `file:///d%3A/%E5%BA%94%E7%94%A8` -> `D:\应用` (Windows) or a POSIX path. */
+export function fileUriToPath(uri) {
+  if (!uri) return null
+  try {
+    const u = new URL(String(uri))
+    if (u.protocol !== 'file:' || u.hostname) return null
+    const p = decodeURIComponent(u.pathname)
+    if (p.includes('\0')) return null
+    if (/^\/[a-zA-Z]:/.test(p)) {
+      return p.slice(1).replace(/\//g, '\\').replace(/^([a-z]):/, (_, d) => `${d.toUpperCase()}:`)
+    }
+    return p || null
+  } catch {
+    return null
+  }
+}
+
+/** The SQLite module is optional (Node >= 22.5); a failure just hides the source. */
+async function openSqlite(file) {
+  const { DatabaseSync } = await import('node:sqlite')
+  return new DatabaseSync(file, { readOnly: true })
+}
+
+/** Index rows: one per conversation, straight from the summaries database. */
+export async function listAntigravitySessionsAsync() {
+  const summaries = path.join(ANTIGRAVITY_ROOT, 'conversation_summaries.db')
+  if (!fs.existsSync(summaries)) return []
+  let db
+  try {
+    db = await openSqlite(summaries)
+    const rows = db
+      .prepare(
+        'SELECT conversation_id, title, step_count, last_modified_time, workspace_uris, project_id FROM conversation_summaries',
+      )
+      .all()
+    return rows
+      .map((row) => {
+        const id = String(row.conversation_id || '')
+        if (!validAntigravityId(id)) return null
+        const file = path.join(ANTIGRAVITY_ROOT, 'conversations', `${id}.db`)
+        const stat = statSafe(file)
+        let cwd = null
+        try {
+          const uris = JSON.parse(row.workspace_uris || '[]')
+          cwd = fileUriToPath(Array.isArray(uris) ? uris[0] : null)
+        } catch {
+          cwd = null
+        }
+        // "outside-of-project" conversations carry no workspace: they are the
+        // equivalent of Codex's standalone `new-chat` chats.
+        if (String(row.project_id || '') === 'outside-of-project') cwd = null
+        const updatedAt = antigravityTime(row.last_modified_time) ?? stat?.mtimeMs ?? null
+        return {
+          id,
+          file,
+          title: row.title || null,
+          cwd,
+          updatedAt,
+          startedAt: updatedAt,
+          bytes: stat?.size ?? 0,
+          stepCount: Number(row.step_count || 0),
+          projectId: row.project_id || null,
+          revision: `${Number(row.step_count || 0)}:${row.last_modified_time || ''}`,
+        }
+      })
+      .filter(Boolean)
+      .sort((a, b) => Number(b.updatedAt || 0) - Number(a.updatedAt || 0))
+  } catch {
+    return []
+  } finally {
+    try {
+      db?.close()
+    } catch {}
+  }
+}
+
+/** Full transcript: user turns (step 14) and agent turns (step 15), merged per turn. */
+export async function readAntigravityConversation(id) {
+  if (!validAntigravityId(id)) throw new Error('Invalid Antigravity conversation ID')
+  const file = path.join(ANTIGRAVITY_ROOT, 'conversations', `${id}.db`)
+  if (!fs.existsSync(file)) throw new Error(`antigravity conversation missing on disk: ${file}`)
+  const db = await openSqlite(file)
+  const messages = []
+  let startedAt
+  let lastAt
+  try {
+    const steps = db.prepare('SELECT idx, step_type, step_payload FROM steps ORDER BY idx').all()
+    for (const step of steps) {
+      const type = Number(step.step_type)
+      if (type !== 14 && type !== 15) continue
+      const payload = Buffer.isBuffer(step.step_payload) ? step.step_payload : Buffer.from(step.step_payload || [])
+      const top = protobufFields(payload)
+      const body = pbSub(top, type === 14 ? 19 : 20)
+      if (!body) continue
+      const inner = protobufFields(body)
+      const text = pbText(pbSub(inner, type === 14 ? 2 : 1))
+      if (!text || !text.trim()) continue
+
+      const stamp = pbSub(top, 5)
+      const clock = stamp ? pbSub(protobufFields(stamp), 1) : undefined
+      let ts
+      if (clock) {
+        const secs = pbNum(protobufFields(clock), 1)
+        const nanos = pbNum(protobufFields(clock), 2)
+        if (secs) ts = secs * 1000 + (nanos ? Math.round(nanos / 1e6) : 0)
+      }
+      if (ts) {
+        if (!startedAt) startedAt = ts
+        lastAt = ts
+      }
+
+      const role = type === 14 ? 'user' : 'assistant'
+      const previous = messages.at(-1)
+      if (role === 'assistant' && previous?.role === 'assistant') {
+        // Several agent steps belong to one turn (commentary, tool rounds, answer).
+        previous.text = `${previous.text}\n\n${text.trim()}`.slice(0, MAX_TEXT)
+        if (ts) previous.timestamp = ts
+      } else {
+        messages.push({ role, text: text.trim().slice(0, MAX_TEXT), timestamp: ts || lastAt || null })
+      }
+    }
+  } finally {
+    try {
+      db.close()
+    } catch {}
+  }
+  let title = null
+  const summaries = path.join(ANTIGRAVITY_ROOT, 'conversation_summaries.db')
+  if (fs.existsSync(summaries)) {
+    let idx
+    try {
+      idx = await openSqlite(summaries)
+      title = idx.prepare('SELECT title FROM conversation_summaries WHERE conversation_id = ?').get(String(id))?.title || null
+    } catch {
+      title = null
+    } finally {
+      try {
+        idx?.close()
+      } catch {}
+    }
+  }
+  const found = (await listAntigravitySessionsAsync()).find((row) => row.id === String(id))
+  return {
+    id: String(id),
+    title,
+    cwd: found?.cwd ?? null,
+    startedAt: startedAt ?? found?.startedAt ?? null,
+    updatedAt: lastAt ?? found?.updatedAt ?? null,
+    messages,
+  }
+}

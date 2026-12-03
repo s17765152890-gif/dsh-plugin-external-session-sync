@@ -12,10 +12,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   listClaudeSessionsAsync,
+  listAntigravitySessionsAsync,
   readCodexThreadConversation,
   readClaudeConversation,
+  readAntigravityConversation,
   CODEX_ROOT,
   CLAUDE_ROOT,
+  ANTIGRAVITY_ROOT,
 } from './readers.js';
 import { nativeEvents, nativeId, canonicalCwd } from './native.js';
 import { discoverCodexThreads } from './discovery.js';
@@ -53,8 +56,9 @@ export class SyncEngine {
 
   async discover(options = {}) {
     const out = [];
-    if (options.source !== 'claude') out.push(...discoverCodexThreads());
-    if (options.source !== 'codex') {
+    const want = (source) => !options.source || options.source === source;
+    if (want('codex')) out.push(...discoverCodexThreads());
+    if (want('claude')) {
       for (const row of await listClaudeSessionsAsync()) {
         // A concurrently rotated file must not break the other source's list.
         try {
@@ -63,6 +67,11 @@ export class SyncEngine {
         } catch {
           // the file vanished between listing and stat
         }
+      }
+    }
+    if (want('antigravity')) {
+      for (const row of await listAntigravitySessionsAsync()) {
+        out.push({ ...row, source: 'antigravity' });
       }
     }
     return out
@@ -80,11 +89,12 @@ export class SyncEngine {
     const workspaces = this.ctx.workspaceRegistry.list();
     return {
       version: 1,
-      roots: { codex: CODEX_ROOT, claude: CLAUDE_ROOT },
+      roots: { codex: CODEX_ROOT, claude: CLAUDE_ROOT, antigravity: ANTIGRAVITY_ROOT },
       scannedAt: Date.now(),
       counts: {
         codex: discovered.filter((row) => row.source === 'codex').length,
         claude: discovered.filter((row) => row.source === 'claude').length,
+        antigravity: discovered.filter((row) => row.source === 'antigravity').length,
         synced: Object.keys(this.state.entries).length,
       },
       discovered: filtered.map((row) => {
@@ -112,7 +122,7 @@ export class SyncEngine {
   }
 
   async descriptor(source, id) {
-    if (!['codex', 'claude'].includes(source)) throw new Error('未知会话来源');
+    if (!['codex', 'claude', 'antigravity'].includes(source)) throw new Error('未知会话来源');
     const all = await this.discover({ source, includeSubagents: true });
     const item = all.find((row) => row.id === id);
     if (!item) throw new Error('找不到外部会话，请刷新列表');
@@ -124,7 +134,9 @@ export class SyncEngine {
     const conversation =
       source === 'codex'
         ? await readCodexThreadConversation(id, { maxMessages: 2000 })
-        : await readClaudeConversation(found.file);
+        : source === 'antigravity'
+          ? await readAntigravityConversation(id)
+          : await readClaudeConversation(found.file);
     conversation.cwd = canonicalCwd(conversation.cwd || found.cwd);
     const limit = Math.max(1, Math.min(2000, Number(maxMessages) || 100));
     return {
@@ -174,7 +186,9 @@ export class SyncEngine {
     const conversation =
       row.source === 'codex'
         ? await readCodexThreadConversation(row.id)
-        : await readClaudeConversation(row.file);
+        : row.source === 'antigravity'
+          ? await readAntigravityConversation(row.id)
+          : await readClaudeConversation(row.file);
     conversation.messages = conversation.messages.filter(
       (message) => (message.role === 'user' || message.role === 'assistant') && message.text?.trim(),
     );

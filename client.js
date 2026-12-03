@@ -215,7 +215,7 @@ window.__ModuleLoader__.load({id:'dsh-plugin-external-session-sync',factory:(req
       h('div',{style:{padding:'12px',borderBottom:'1px solid '+color.border,flexShrink:0}},
         h('div',{style:{fontSize:15,fontWeight:650,marginBottom:8}},'外部会话同步与接力'),
         h('div',{style:{display:'flex',gap:6,flexWrap:'wrap',alignItems:'center'}},
-          h('select',{value:source,onChange:e=>{setSource(e.target.value);const first=catalog?.discovered.find(i=>i.source===e.target.value);if(first)select(first);},style:{...button,padding:5}},h('option',{value:'codex'},`Codex (${catalog?.counts.codex ?? '…'})`),h('option',{value:'claude'},`Claude (${catalog?.counts.claude ?? '…'})`)),
+          h('select',{value:source,onChange:e=>{setSource(e.target.value);const first=catalog?.discovered.find(i=>i.source===e.target.value);if(first)select(first);else{request.current++;setSelected(null);setConversation(null);setLoading(false);}},style:{...button,padding:5}},h('option',{value:'codex'},`Codex (${catalog?.counts.codex ?? '…'})`),h('option',{value:'claude'},`Claude (${catalog?.counts.claude ?? '…'})`),h('option',{value:'antigravity'},`Antigravity (${catalog?.counts.antigravity ?? '…'})`)),
           btn(refreshing?'刷新中…':'刷新',()=>refresh(),busy||refreshing,'external-sync-refresh'),btn('同步全部',()=>runSync(true),busy||refreshing||!catalog,'external-sync-all'),btn(busy?'处理中…':'同步所选',()=>runSync(false),busy||refreshing||!selected,'external-sync-selected'),
           btn('在 DSH 继续',handoff,busy||!selected?.dshSessionId,'external-sync-handoff'),
            h('select',{'data-testid':'external-sync-archive-months',value:archiveMonths,onChange:e=>setArchiveMonths(e.target.value),disabled:busy,style:{...button,padding:5},title:'置顶会话永不归档'},h('option',{value:'1'},'1个月前'),h('option',{value:'3'},'3个月前'),h('option',{value:'6'},'6个月前'),h('option',{value:'12'},'1年前')),
@@ -233,7 +233,7 @@ window.__ModuleLoader__.load({id:'dsh-plugin-external-session-sync',factory:(req
           loading?h('div',{style:{color:color.muted}},'读取聊天上下文…'):conversation?h(React.Fragment,null,
             h('h3',{style:{margin:'0 0 4px',fontSize:15}},conversation.title),h('div',{style:{fontSize:11,color:color.muted,marginBottom:12,overflowWrap:'anywhere'}},conversation.cwd||'无工作目录'),
             conversation.totalMessages>conversation.messages.length?h('p',{style:{color:color.muted,fontSize:11}},`显示最近 ${conversation.messages.length} 条；导入会保存完整文本历史。`):null,
-            conversation.messages.map((m,index)=>h('article',{key:index,'data-external-message':m.role,style:{padding:'10px 0',borderBottom:'1px solid '+color.border}},h('div',{style:{fontSize:11,color:color.muted,marginBottom:5}},m.role==='user'?'你':source==='codex'?'Codex':'Claude'),h('div',{style:{whiteSpace:'pre-wrap',lineHeight:1.65,overflowWrap:'anywhere'}},m.text)))):h('p',{style:{color:color.muted}},'选择一个会话，在右侧查看上下文。'))));
+            conversation.messages.map((m,index)=>h('article',{key:index,'data-external-message':m.role,style:{padding:'10px 0',borderBottom:'1px solid '+color.border}},h('div',{style:{fontSize:11,color:color.muted,marginBottom:5}},m.role==='user'?'你':({codex:'Codex',claude:'Claude',antigravity:'Antigravity'}[conversation.source]||'助手')),h('div',{style:{whiteSpace:'pre-wrap',lineHeight:1.65,overflowWrap:'anywhere'}},m.text)))):h('p',{style:{color:color.muted}},'选择一个会话，在右侧查看上下文。'))));
   }
   // A render failure inside the panel must stay a readable message in the pane
   // instead of silently collapsing to an empty surface.

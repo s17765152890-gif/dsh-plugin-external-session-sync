@@ -8,7 +8,8 @@ A standard DSH (DeepSeek Harness) plugin bundle that imports **Codex** and **Cla
 
 ## Features
 
-- **One import list for both sources.** Codex rollouts and Claude Code JSONL are read directly, read-only.
+- **One import list for three sources.** Codex rollouts, Claude Code JSONL, and local Google Antigravity SQLite history are read without modifying source files.
+- **Antigravity text import.** Select Antigravity in the panel to preview or import user and assistant text. This requires `node:sqlite` and a supported local database schema under `~/.gemini/antigravity` (override with `ANTIGRAVITY_HOME`). Tool activity and binary attachments are not imported.
 - **Complete Codex history.** A single Codex thread is often split across many `rollout-*.jsonl` files; the reader merges every segment of the thread and sorts by timestamp, so an import contains the newest turns instead of only the first rollout.
 - **Uses Codex's own thread index.** Discovery reads `state_5.sqlite` so archived and continuation threads are not silently dropped, and it also finds a rollout that exists on disk before Codex indexes it.
 - **Native imports only.** Each chat is created through DSH's Session, Session Persistence, Session Controller and Workspace Registry APIs. No hand-written session log, no edited workspace index.
