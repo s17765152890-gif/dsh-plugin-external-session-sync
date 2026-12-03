@@ -14,6 +14,23 @@
 
 All notable changes to `dsh-plugin-external-session-sync`.
 
+## 1.13.1 — 2026-12-03
+
+### Added
+
+- **SQLite fallback for Antigravity.** When a conversation has no `transcript.jsonl` (or its log
+  records no agent turn), the reader falls back to `conversations/<id>.db` and reads
+  `step_type 14 -> field 19.2` for prompts and `step_type 15 -> field 20.1` for replies.
+  Field 20.1 was identified by [@star10152](https://github.com/star10152) in PR #2 and verified
+  here to hold the real answer rather than the reasoning in 20.3.
+
+### Verified
+
+- Coverage measured over 34 stored sessions: `transcript.jsonl` was never worse than SQLite and
+  carried more assistant text in 7 of them, so it stays the primary source.
+- Four new tests cover the fallback field paths, the reasoning field being ignored, binary
+  payload rejection and missing-conversation handling (32 total).
+
 ## 1.13.0 — 2026-11-30
 
 ### Changed

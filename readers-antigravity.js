@@ -228,24 +228,55 @@ function resolveDir(idOrFile) {
 /** Full conversation, including the assistant replies the UI showed. */
 export function readAntigravityConversation(idOrFile) {
   const dir = resolveDir(idOrFile);
-  if (!dir) return null;
-  const file = transcriptPath(dir);
-  let text;
-  try {
-    text = fs.readFileSync(file, 'utf8');
-  } catch {
+  // Without a brain directory the cascade database may still hold the turns, which is
+  // the case for sessions that never rotated a transcript log.
+  if (!dir) {
+    const bare = String(idOrFile).replace(/\.jsonl$/, '').split(/[\\/]/).pop();
+    for (const root of antigravityRoots()) {
+      const fallback = readAntigravitySqlite(root.config, bare);
+      if (fallback.length) {
+        const first = fallback.find((message) => message.role === 'user');
+        return {
+          id: bare,
+          source: 'antigravity',
+          title: safeText(first ? first.text.split('\n')[0].slice(0, 120) : '未命名会话'),
+          cwd: antigravityCwd(root.config, bare),
+          messages: fallback,
+          updatedAt: null,
+          lastMessageTime: null,
+          assistantRepliesPersisted: true,
+          sqliteFallback: true,
+        };
+      }
+    }
     return null;
   }
-  const messages = [];
-  for (const line of text.split('\n')) {
-    if (!line.trim()) continue;
-    const parsed = parseLine(line);
-    if (parsed) messages.push(parsed);
+  const file = transcriptPath(dir);
+  const id = path.basename(dir);
+  const config = path.dirname(path.dirname(dir));
+  let messages = [];
+  try {
+    const text = fs.readFileSync(file, 'utf8');
+    for (const line of text.split('\n')) {
+      if (!line.trim()) continue;
+      const parsed = parseLine(line);
+      if (parsed) messages.push(parsed);
+    }
+  } catch {
+    messages = [];
+  }
+  // A log that exists but records no agent turn is incomplete: fill the answer side
+  // from the cascade database, which keeps the reply in step 15 / field 20.1.
+  let sqliteFilled = 0;
+  if (!messages.some((message) => message.role === 'assistant')) {
+    const fallback = readAntigravitySqlite(config, id);
+    if (fallback.length) {
+      messages = fallback;
+      sqliteFilled = fallback.filter((message) => message.role === 'assistant').length;
+    }
   }
   if (!messages.length) return null;
   const firstUser = messages.find((message) => message.role === 'user');
-  const id = path.basename(dir);
-  const config = path.dirname(path.dirname(dir));
   return {
     id,
     source: 'antigravity',
@@ -261,7 +292,113 @@ export function readAntigravityConversation(idOrFile) {
     })(),
     lastMessageTime: messages[messages.length - 1].time,
     assistantRepliesPersisted: true,
+    sqliteFallback: sqliteFilled > 0,
   };
+}
+
+/* ------------------------------------------------------------------ *
+ * SQLite fallback.                                                    *
+ *                                                                    *
+ * `transcript.jsonl` is the primary source because it is what the     *
+ * official client writes, but not every conversation has one (older   *
+ * profiles, or a session that never rotated a log). The per-cascade   *
+ * `conversations/<id>.db` still holds the turns there:                *
+ *   step_type 14 -> field 19 -> inner field 2 : the user prompt       *
+ *   step_type 15 -> field 20 -> inner field 1 : the agent reply       *
+ * Field 20.1 was identified by PR #2 (star10152) and verified here    *
+ * to hold the real answer, not the reasoning in 20.3.                 *
+ * ------------------------------------------------------------------ */
+
+function pbFields(buf) {
+  const out = [];
+  let i = 0;
+  while (i < buf.length) {
+    let key = 0;
+    let shift = 0;
+    while (i < buf.length) {
+      const byte = buf[i++];
+      key += (byte & 0x7f) * Math.pow(2, shift);
+      shift += 7;
+      if (!(byte & 0x80)) break;
+    }
+    const field = Math.floor(key / 8);
+    const wire = key & 7;
+    if (wire === 0) {
+      let value = 0;
+      let s = 0;
+      while (i < buf.length) {
+        const byte = buf[i++];
+        value += (byte & 0x7f) * Math.pow(2, s);
+        s += 7;
+        if (!(byte & 0x80)) break;
+      }
+      out.push({ field, wire, value });
+    } else if (wire === 2) {
+      let len = 0;
+      let s = 0;
+      while (i < buf.length) {
+        const byte = buf[i++];
+        len += (byte & 0x7f) * Math.pow(2, s);
+        s += 7;
+        if (!(byte & 0x80)) break;
+      }
+      out.push({ field, wire, bytes: buf.subarray(i, i + len) });
+      i += len;
+    } else if (wire === 5) i += 4;
+    else if (wire === 1) i += 8;
+    else break;
+  }
+  return out;
+}
+
+const pbSub = (list, n) => list.find((item) => item.field === n && item.wire === 2)?.bytes;
+
+function pbText(bytes) {
+  if (!bytes) return null;
+  const text = bytes.toString('utf8');
+  // A binary blob that happens to decode must not become a message.
+  return /[\x00-\x08\x0e-\x1f]/.test(text) ? null : text;
+}
+
+/** Read one cascade database with the PR's field paths. Returns [] on any failure. */
+export function readAntigravitySqlite(configDir, id) {
+  if (!configDir || !id) return [];
+  const file = path.join(configDir, 'conversations', `${id}.db`);
+  if (!fs.existsSync(file)) return [];
+  let db;
+  try {
+    db = new DatabaseSync(file, { readOnly: true, timeout: 1500 });
+  } catch {
+    return [];
+  }
+  try {
+    const steps = db.prepare('select idx, step_type, step_payload from steps order by idx').all();
+    const messages = [];
+    for (const step of steps) {
+      if (!step.step_payload) continue;
+      const payload = Buffer.from(step.step_payload);
+      const top = pbFields(payload);
+      const type = Number(step.step_type);
+      if (type === 14) {
+        const inner = pbSub(top, 19);
+        const text = inner ? pbText(pbSub(pbFields(inner), 2)) : null;
+        if (text) messages.push({ role: 'user', text: safeText(text.trim()), time: null });
+      } else if (type === 15) {
+        const inner = pbSub(top, 20);
+        const text = inner ? pbText(pbSub(pbFields(inner), 1)) : null;
+        if (text) messages.push({ role: 'assistant', text: safeText(text.trim()), time: null });
+      }
+    }
+    return messages.filter((message) => message.text);
+  } catch {
+    return [];
+  } finally {
+    try {
+      db.close();
+    } catch {
+      /* already closed */
+    }
+  }
 }
 
 /**
